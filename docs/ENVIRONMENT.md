@@ -18,7 +18,8 @@ They are *not* needed in Google AI Studio. This app runs on Vercel, not in the A
 | `LLM_BASE_URL` | Optional. Default `https://api.groq.com/openai/v1` |
 | `LLM_MODEL` | Optional backup-provider model override. Without an override, each configured provider uses its current default model (Groq currently defaults to `openai/gpt-oss-20b`). |
 | `LLM_PRIMARY` | Optional. Set to `backup` to use the backup AI first and keep Gemini for live search only |
-| `VIDEO_PROVIDER` | Default provider for new productions: `fal` (default), `deapi`, or `auto` (FAL first, DeAPI if FAL fails). When both provider keys are present, the Creator Canvas also lets each production choose its own provider. |
+| `VIDEO_PROVIDER` | Default provider for new productions: `veo` (Veo 3.1 Fast on fal.ai: DramaBox-style 8 s shots with lip-synced native dialogue, about $0.15 per second), `fal` (default), `deapi`, or `auto` (FAL first, DeAPI if FAL fails). `veo` and `fal` switch to DeAPI only when the fal.ai balance is exhausted. Series Studio pre-selects Veo whenever `FAL_KEY` is set. |
+| `CRON_DB_EVERY_MINUTES` | How often `/api/cron/dispatch` actually touches the database (default `30`). Pings in between return at once without waking Neon, which keeps the free compute quota from draining. Add `?force=1` to run immediately. |
 | `DEAPI_API_KEY` | Optional DeAPI video provider key. The Creator Canvas loads the account's available video models from DeAPI; selected model IDs are checked against that live catalogue. |
 | `DEAPI_VIDEO_MODEL` | Optional default DeAPI video model when no model is selected; defaults to `Ltx2_5_22B_Dist_INT8`. The editor also exposes native audio-to-video for models that advertise audio-sync support. |
 | `VOICE_PROVIDER` | Optional. `auto` (default: deAPI voices when `DEAPI_API_KEY` exists, else fal.ai), `deapi`, or `fal` |

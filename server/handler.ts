@@ -7,7 +7,7 @@ import {
 } from './lib/core.js';
 import { sql, ensureSchema } from './lib/db.js';
 import { PLANS, TIERS, Tier, Cycle, planId, tierFromPlanId, priceFor, BILLING_CURRENCY, TRIAL, TOPUPS, trialPrice } from './lib/plans.js';
-import { mail, flw, verifyFlwSignature, lookupEnv, geminiJson, geminiRaw, geminiFormat, webTrendResearch, aiWriterStatus, testAiWriters, falSubmit, falContinueSubmit, falReferenceVideoSubmit, falKlingReferenceSubmit, falGenerateSceneKeyframe, falGenerateCharacterReference, falGenerateLocationPlate, falEditLocationPlate, falStatus, falImageVideoSubmit, falGenerateBrandImages, generateAdBrandImages, deapiSubmit, deapiStatus, deapiAnimate, deapiAudioSync, deapiVideoModels, geminiVisualReview, RateLimited, synthesize } from './lib/services.js';
+import { mail, flw, verifyFlwSignature, lookupEnv, geminiJson, geminiRaw, geminiFormat, webTrendResearch, aiWriterStatus, testAiWriters, falSubmit, falContinueSubmit, falReferenceVideoSubmit, falKlingReferenceSubmit, falVeoSubmit, falGenerateSceneKeyframe, falGenerateCharacterReference, falGenerateLocationPlate, falEditLocationPlate, falStatus, falImageVideoSubmit, falGenerateBrandImages, generateAdBrandImages, deapiSubmit, deapiStatus, deapiAnimate, deapiAudioSync, deapiVideoModels, geminiVisualReview, RateLimited, synthesize } from './lib/services.js';
 import { trendsFormatPrompt, scriptPrompt, adConceptPrompt, abPrompt, competitorPrompt, outrankPrompt, parseStoryBrief, type SeriesContinuity, type StoryBriefInput, storyBeats, STORY_MOODS, CAMERA_PROFILES, GENRES, INTENSITIES, ENDINGS, PRESENTATIONS, CASTS, TROPES, styleBlock, STORY_LIMITS, planScenes, castMinimum, storyboardPrompt, outlinePrompt, chunkPrompt, adaptPrompt, PART_SECONDS, SCENES_PER_WRITER_CALL, MAX_WORDS_PER_CLIP } from './lib/prompts.js';
 import { validateTrendRadarOutput } from './lib/trend-radar-validation.js';
 import { assembleParts, toNativeMultiShotPrompt, toDeapiShotPrompt, addDeapiCastNotes, buildCommercialShotPrompts } from './lib/assemble.js';
@@ -15,7 +15,8 @@ import { refineScene, shownInstruction, proseToUnits, thoughtToVisual, type Spok
 import { renderComposition } from './lib/compositor.js';
 import { buildSceneKeyframePrompt, buildCanonicalPropLock, chooseSceneKeyframeReference, resolveSceneOpeningFrameUrl } from './lib/scene-keyframe.js';
 import { mergeClips, lastFrameJpeg, sampleVideoFrames, sampleVideoFileFrames } from './lib/merge.js';
-import { parseVideoProvider, shouldAttemptKlingMultiShot, shouldFallbackToDeapi, requiresKlingMultiShot } from './lib/video-provider-policy.js';
+import { parseVideoProvider, shouldAttemptKlingMultiShot, shouldFallbackToDeapi, requiresKlingMultiShot, isVeoProvider } from './lib/video-provider-policy.js';
+import { buildVeoPrompt, buildVeoBody, VEO_CLIP_SECONDS, veoDuration, type VeoMode, type VeoLine, type VeoCharacter } from './lib/veo.js';
 import { resolveFalKlingResolution } from './lib/fal-video-profile.js';
 import { evaluateVisualReview } from './lib/video-quality-gate.js';
 import { PROVIDERS, PLATFORM_IDS, Platform, isPlatform, isConfigured, redirectUri, socialPkce, socialAuthorizeUrl, exchangeSocialCode, saveSocialConnection, listSocialAccounts, removeSocialConnection, publishToPlatform, socialMetrics } from './lib/social.js';
@@ -754,8 +755,8 @@ const videoModelCatalogue: Handler = async ({ req, res }) => {
   const falEnabled = !!lookupEnv('FAL_KEY');
   const deapiEnabled = !!lookupEnv('DEAPI_API_KEY');
   const models = deapiEnabled ? await deapiVideoModels() : [];
-  const availableProviders = [falEnabled ? 'fal' : null, deapiEnabled ? 'deapi' : null, falEnabled && deapiEnabled ? 'auto' : null].filter(Boolean);
-  json(res, 200, { provider, models, falEnabled, deapiEnabled, availableProviders });
+  const availableProviders = [falEnabled ? 'veo' : null, falEnabled ? 'fal' : null, deapiEnabled ? 'deapi' : null, falEnabled && deapiEnabled ? 'auto' : null].filter(Boolean);
+  json(res, 200, { provider, models, falEnabled, deapiEnabled, availableProviders, recommended: falEnabled ? 'veo' : provider });
 };
 
 const youtubeGrowthKit: Handler = async ({ req, res, body }) => {
@@ -1533,6 +1534,17 @@ async function submitToProvider(prompt: string, reso: '480P' | '768P' | '1080P',
   const viaDeapi = async () => { const deapiPrompt = multiPrompt?.length ? `${prompt} ${toDeapiShotPrompt(multiPrompt, lookupEnv('DEAPI_MULTISHOT_MODE')?.value)}` : prompt; const j = await deapiSubmit(deapiPrompt, reso, seconds, aspect, videoModel, seedOverride); return { statusUrl: `deapi:${j.requestId}`, responseUrl: 'deapi' }; };
   const viaFal = async () => { const j = await falSubmit(prompt, reso, seconds, aspect, videoQuality); return { statusUrl: j.statusUrl, responseUrl: j.responseUrl }; };
   if (provider === 'deapi') return viaDeapi();
+  if (isVeoProvider(provider)) {
+    try {
+      const veoPrompt = buildVeoPrompt({ prompt, mode: 'text', aspect });
+      const j = await falVeoSubmit('text', buildVeoBody({ prompt: veoPrompt, mode: 'text', aspect, resolution: reso, seconds, seed: seedOverride }));
+      return { statusUrl: j.statusUrl, responseUrl: j.responseUrl };
+    } catch (e: any) {
+      if (!shouldFallbackToDeapi(provider, e) || !lookupEnv('DEAPI_API_KEY')) throw e;
+      console.warn('fal.ai credit exhausted for Veo; using configured deAPI backup:', e?.message);
+      return viaDeapi();
+    }
+  }
   if (provider === 'fal') {
     try { return await viaFal(); } catch (e: any) {
       if (!shouldFallbackToDeapi(provider, e) || !lookupEnv('DEAPI_API_KEY')) throw e;
@@ -1575,7 +1587,8 @@ const videoRender: Handler = async ({ req, res, body }) => {
     if (![5, 10].includes(requestedSeconds)) {
       throw new HttpError(400, 'FAL and Automatic currently support 5- or 10-second clips in this creator. Select DeAPI and a model that supports 30 seconds for a longer single clip.', 'VIDEO_DURATION_PROVIDER');
     }
-    seconds = requestedSeconds;
+    // Veo renders 4, 6 or 8 second shots; bill exactly what is rendered.
+    seconds = isVeoProvider(provider) ? Number(veoDuration(requestedSeconds).replace('s', '')) : requestedSeconds;
   }
 
   if (provider === 'auto' && seconds > 10) {
@@ -1959,6 +1972,16 @@ const cronDispatch: Handler = async ({ req, res, query }) => {
   const secret = process.env.CRON_SECRET;
   const given = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '') || query.get('key') || '';
   if (!secret || sha256(given) !== sha256(secret)) throw new HttpError(401, 'Unauthorized');
+  // The database (Neon free plan) bills every minute it is awake and sleeps after ~5 idle minutes. A ping every
+  // 5 minutes that queried it would keep it awake around the clock and use up the monthly compute quota, so the
+  // database is only checked once per CRON_DB_EVERY_MINUTES (default 30). Open browsers still drive their own episodes.
+  const every = Math.max(5, Math.min(240, Math.round(Number(process.env.CRON_DB_EVERY_MINUTES)) || 30));
+  const minute = Math.floor(Date.now() / 60_000);
+  if (query.get('force') !== '1' && minute % every >= 6) {
+    json(res, 200, { skipped: true, reason: 'quiet window (protects the database quota)', nextCheckInMinutes: every - (minute % every) });
+    return;
+  }
+  await ensureSchema();
   const due = await sql()`UPDATE scheduled_posts SET status='running' WHERE id IN (
       SELECT id FROM scheduled_posts WHERE status='pending' AND due_at <= now() ORDER BY due_at LIMIT 10) RETURNING *`;
   for (const j of due) {
@@ -2366,6 +2389,7 @@ const episodeCreate: Handler = async ({ req, res, body }) => {
   let videoProvider: ReturnType<typeof parseVideoProvider>;
   try { videoProvider = parseVideoProvider(str(body.videoProvider, 20) || process.env.VIDEO_PROVIDER); }
   catch (e: any) { throw new HttpError(400, e?.message || 'Choose a supported video provider.', 'VIDEO_PROVIDER'); }
+  if (videoProvider === 'veo' && !lookupEnv('FAL_KEY')) throw new HttpError(424, 'Veo runs on fal.ai, which is not configured on this account. Add FAL_KEY in Vercel or choose another engine.', 'VIDEO_PROVIDER_UNAVAILABLE');
   if (videoProvider === 'fal' && !lookupEnv('FAL_KEY')) throw new HttpError(424, 'FAL is not configured on this account. Choose DeAPI or add FAL_KEY in Vercel.', 'VIDEO_PROVIDER_UNAVAILABLE');
   if (videoProvider === 'deapi' && !lookupEnv('DEAPI_API_KEY')) throw new HttpError(424, 'DeAPI is not configured on this account. Choose FAL or add DEAPI_API_KEY in Vercel.', 'VIDEO_PROVIDER_UNAVAILABLE');
   if (videoProvider === 'auto' && !lookupEnv('FAL_KEY') && !lookupEnv('DEAPI_API_KEY')) throw new HttpError(424, 'No video provider is configured. Add FAL_KEY or DEAPI_API_KEY in Vercel.', 'VIDEO_PROVIDER_UNAVAILABLE');
@@ -2415,7 +2439,7 @@ const episodeCreate: Handler = async ({ req, res, body }) => {
   }
 
   const episodeId = newId('ep');
-  const settings = { format: input.format, look: input.look, aspect: input.aspect, niche: input.niche, brief: input.brief, variationSeed: input.variationSeed, mode, script, direction, brandKit: hasBrandKit ? brandKit : null, videoProvider, videoModel: videoModel || undefined, videoQuality, reviewFirst: body.reviewFirst === true, characterReferences: body.characterReferences === true || (videoProvider === 'deapi' && !!lookupEnv('FAL_KEY')), approved: false };
+  const settings = { format: input.format, look: input.look, aspect: input.aspect, niche: input.niche, brief: input.brief, variationSeed: input.variationSeed, mode, script, direction, brandKit: hasBrandKit ? brandKit : null, videoProvider, videoModel: videoModel || undefined, videoQuality, reviewFirst: body.reviewFirst === true, characterReferences: body.characterReferences === true || ((videoProvider === 'deapi' || videoProvider === 'veo') && !!lookupEnv('FAL_KEY')), approved: false };
   try {
     await sql()`INSERT INTO episodes (id, project_id, part_number, prompt_input, status, brief) VALUES (${episodeId}, ${projectId}, ${partNumber}, ${input.idea}, 'PROCESSING', ${jsonb(settings)}::jsonb)`;
   } catch (e: any) {
@@ -2521,8 +2545,9 @@ async function loadDeapiAnchorFrame(url?: string): Promise<Buffer | undefined> {
   }
 }
 
-async function startPart(row: any, user: ReturnType<typeof toUser>, spec: { prompt: string; aspect: string; kind: 'text' | 'continue'; prevUrl?: string; startImageUrl?: string; lastFrame?: Buffer; referenceImages?: { name: string; url: string; description?: string }[]; multiPrompt?: { prompt: string; duration: number }[]; commercial?: boolean; videoModel?: string; videoProvider?: string; videoQuality?: 'balanced' | 'quality'; seed?: number }) {
+async function startPart(row: any, user: ReturnType<typeof toUser>, spec: { prompt: string; aspect: string; kind: 'text' | 'continue'; prevUrl?: string; startImageUrl?: string; lastFrame?: Buffer; referenceImages?: { name: string; url: string; description?: string; kind?: string }[]; multiPrompt?: { prompt: string; duration: number }[]; commercial?: boolean; videoModel?: string; videoProvider?: string; videoQuality?: 'balanced' | 'quality'; seed?: number; lines?: VeoLine[]; characters?: VeoCharacter[] }) {
   const source = await reserveSource(row, user, PART_SECONDS);
+  let renderedSeconds = PART_SECONDS;
   await rateLimit(`render:${row.id}`, 300, 3600);
   const reso = PLANS[user.tier]?.resolution || '480P';
   let provider: ReturnType<typeof parseVideoProvider>;
@@ -2538,9 +2563,46 @@ async function startPart(row: any, user: ReturnType<typeof toUser>, spec: { prom
     : deapiPrompt;
   let job: { statusUrl: string; responseUrl: string } | undefined;
 
+  // Veo 3.1 Fast: DramaBox-style shots with real-looking actors who speak their quoted lines with lip-synced native audio.
+  // A continuation starts from the previous shot's last frame; a fresh shot keeps the cast faces from their reference portraits.
+  if (isVeoProvider(provider)) {
+    if (!lookupEnv('FAL_KEY')) throw new HttpError(500, 'Veo runs on fal.ai. Add FAL_KEY in Vercel, or choose another video engine.', 'VIDEO_PROVIDER');
+    const refs = [...(spec.referenceImages || [])]
+      .filter((x) => /^https:\/\//i.test(x.url))
+      .sort((a, b) => Number(b.kind === 'character' || b.kind === 'product') - Number(a.kind === 'character' || a.kind === 'product'))
+      .slice(0, 3);
+    let mode: VeoMode = refs.length ? 'reference' : 'text';
+    let imageUrl: string | undefined;
+    let frame: Buffer | undefined;
+    try {
+      if (spec.prevUrl) frame = await lastFrameJpeg(spec.prevUrl);
+      else if (spec.startImageUrl) frame = await loadDeapiAnchorFrame(spec.startImageUrl);
+    } catch (frameError: any) {
+      console.warn('Veo continuation frame unavailable; using cast references instead:', frameError?.message);
+    }
+    if (frame && frame.length <= 8 * 1024 * 1024) {
+      mode = 'image';
+      imageUrl = `data:image/jpeg;base64,${frame.toString('base64')}`;
+    }
+    const prompt = buildVeoPrompt({ prompt: spec.prompt, lines: spec.lines, characters: spec.characters, mode, references: refs, aspect: spec.aspect, commercial: spec.commercial });
+    try {
+      const j = await falVeoSubmit(mode, buildVeoBody({ prompt, mode, aspect: spec.aspect, resolution: reso, seconds: VEO_CLIP_SECONDS, imageUrl, imageUrls: refs.map((x) => x.url), seed: spec.seed }));
+      job = { statusUrl: j.statusUrl, responseUrl: j.responseUrl };
+      renderedSeconds = VEO_CLIP_SECONDS;
+    } catch (e: any) {
+      if (!shouldFallbackToDeapi(provider, e) || !lookupEnv('DEAPI_API_KEY')) throw e;
+      console.warn('fal.ai credit exhausted for Veo; this clip uses the deAPI backup:', e?.message);
+      const anchor = frame || await loadDeapiAnchorFrame(refs[0]?.url);
+      const j = anchor
+        ? await deapiAnimate(deapiAnimationPrompt, anchor, reso, PART_SECONDS, spec.aspect, spec.videoModel, spec.lastFrame, spec.seed)
+        : await deapiSubmit(deapiAnimationPrompt, reso, PART_SECONDS, spec.aspect, spec.videoModel, spec.seed);
+      job = { statusUrl: `deapi:${j.requestId}`, responseUrl: 'deapi' };
+    }
+  }
+
   // Short-drama clips use Kling's multi-shot director and reusable reference assets.
   // If Kling is unavailable or out of credit, fall back to the existing H3 Max path.
-  if (shouldAttemptKlingMultiShot(provider, !!lookupEnv('FAL_KEY'), spec.multiPrompt?.length || 0)) {
+  if (!job && shouldAttemptKlingMultiShot(provider, !!lookupEnv('FAL_KEY'), spec.multiPrompt?.length || 0)) {
     const refs = (spec.referenceImages || []).filter((x) => /^https:\/\//i.test(x.url)).slice(0, 10);
     const imageGuide = refs.map((x, i) => `@Image${i + 1} is ${x.name}. Use it as the exact supplied identity, location, product or visual design reference; do not substitute or redesign it.`).join(' ');
     const videoGuide = spec.prevUrl ? '@Video1 is the immediately preceding scene clip. Continue its established action, actors, clothing, props and screen direction without resetting.' : '';
@@ -2583,7 +2645,7 @@ async function startPart(row: any, user: ReturnType<typeof toUser>, spec: { prom
         throw e;
       }
     }
-  } else if (requiresKlingMultiShot(provider, spec.multiPrompt?.length || 0)) {
+  } else if (!job && requiresKlingMultiShot(provider, spec.multiPrompt?.length || 0)) {
     throw new HttpError(424, 'This scene requires Kling multi-shot rendering. Configure FAL_KEY and select fal or auto; the scene was not downgraded to a single-shot model.', 'MULTISHOT_PROVIDER_REQUIRED');
   }
   if (!job && spec.kind === 'continue' && (spec.prevUrl || spec.startImageUrl)) {
@@ -2642,7 +2704,7 @@ async function startPart(row: any, user: ReturnType<typeof toUser>, spec: { prom
     } else job = await submitToProvider(deapiPrompt, reso, PART_SECONDS, spec.aspect, deapiMultiPrompt, spec.videoModel, spec.videoProvider, spec.seed, spec.videoQuality || 'balanced');
   }
   const id = newId('job');
-  await sql()`INSERT INTO video_jobs (id, user_id, status_url, response_url, seconds, source, render_prompt) VALUES (${id}, ${row.id}, ${job.statusUrl}, ${job.responseUrl}, ${PART_SECONDS}, ${source}, ${spec.prompt})`;
+  await sql()`INSERT INTO video_jobs (id, user_id, status_url, response_url, seconds, source, render_prompt) VALUES (${id}, ${row.id}, ${job.statusUrl}, ${job.responseUrl}, ${renderedSeconds}, ${source}, ${spec.prompt})`;
   return { jobId: id };
 }
 
@@ -2986,7 +3048,9 @@ async function stageRender(row: any, user: ReturnType<typeof toUser>, ep: any): 
           : scene.parts[k].prompt,
         buildCanonicalPropLock(ep.storyboard_json?.keyProps),
       ].filter(Boolean).join('\n\n');
-      const { jobId } = await startPart(row, user, { prompt: continuityPrompt, aspect, kind: previousUrl || startImageUrl ? 'continue' : 'text', prevUrl: previousUrl, startImageUrl, referenceImages: selected, multiPrompt: commercialMultiPrompt || scene.parts[k].multiPrompt, commercial: isCommercial, videoModel: str(ep.brief?.videoModel, 120) || undefined, videoProvider: str(ep.brief?.videoProvider, 20) || undefined, videoQuality: str(ep.brief?.videoQuality, 20) === 'quality' ? 'quality' : 'balanced', lastFrame: userEndingFrame, seed: p.tries > 0 ? Math.floor(Math.random() * 2_000_000_000) : undefined });
+      const { jobId } = await startPart(row, user, { prompt: continuityPrompt, aspect, kind: previousUrl || startImageUrl ? 'continue' : 'text', prevUrl: previousUrl, startImageUrl, referenceImages: selected, multiPrompt: commercialMultiPrompt || scene.parts[k].multiPrompt, commercial: isCommercial, videoModel: str(ep.brief?.videoModel, 120) || undefined, videoProvider: str(ep.brief?.videoProvider, 20) || undefined, videoQuality: str(ep.brief?.videoQuality, 20) === 'quality' ? 'quality' : 'balanced', lastFrame: userEndingFrame, seed: p.tries > 0 ? Math.floor(Math.random() * 2_000_000_000) : undefined,
+        lines: (Array.isArray(scene.lines) ? scene.lines : []).filter((line: any) => Number(line?.half || 1) === k + 1).map((line: any) => ({ speaker: str(line?.speaker, 40), text: str(line?.text, 260), emotion: str(line?.emotion, 30) })).filter((line: VeoLine) => line.speaker && line.text),
+        characters: cast.map((c: any) => ({ name: str(c?.name, 30), gender: str(c?.gender, 10), voice: str(c?.voice, 90) })) });
       p.jobId = jobId; p.tries += 1; p.checkAt = Date.now() + FIRST_CHECK_MS; delete p.error; started++;
     } catch (e: any) {
       if (e instanceof RateLimited) {
@@ -3914,7 +3978,8 @@ export default async function handler(req: Req, res: Res) {
     const route = routes[cb ? 'GET /social/callback' : `${req.method} ${path}`];
     if (!route) throw new HttpError(404, 'Not found');
     const isWebhook = path === '/billing/webhook';
-    if (path !== '/health') await ensureSchema();
+    // /cron/dispatch decides for itself whether it needs the database (see cronDispatch).
+    if (path !== '/health' && path !== '/cron/dispatch') await ensureSchema();
     const raw = ['POST', 'PUT', 'PATCH'].includes(req.method || '') ? await readRaw(req) : Buffer.alloc(0);
     let body: any = {};
     if (raw.length && !isWebhook) {

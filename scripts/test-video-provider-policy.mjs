@@ -10,7 +10,7 @@ const policy = await import('data:text/javascript;base64,' + Buffer.from(compile
 assert.equal(policy.parseVideoProvider(undefined), 'fal', 'fal remains the safe default');
 assert.equal(policy.parseVideoProvider(' DEAPI '), 'deapi');
 assert.equal(policy.parseVideoProvider('auto'), 'auto');
-assert.throws(() => policy.parseVideoProvider('unknown'), /VIDEO_PROVIDER must be fal, deapi, or auto/);
+assert.throws(() => policy.parseVideoProvider('unknown'), /VIDEO_PROVIDER must be veo, fal, deapi, or auto/);
 
 assert.equal(policy.shouldFallbackToDeapi('fal'), false, 'ordinary fal errors must not silently fall back');
 assert.equal(policy.shouldFallbackToDeapi('deapi'), false, 'deapi is already the selected provider');
@@ -28,5 +28,12 @@ assert.equal(policy.shouldAttemptKlingMultiShot('deapi', true, 2), false);
 assert.equal(policy.requiresKlingMultiShot('fal', 2), true, 'multi-shot requests must not silently degrade to a single-shot model');
 assert.equal(policy.requiresKlingMultiShot('auto', 2), true);
 assert.equal(policy.requiresKlingMultiShot('deapi', 2), false, 'DeAPI receives an explicit prose conversion instead');
+
+assert.equal(policy.parseVideoProvider(' Veo '), 'veo');
+assert.equal(policy.isVeoProvider('veo'), true);
+assert.equal(policy.shouldAttemptKlingMultiShot('veo', true, 2), false, 'Veo directs its own cuts from one prompt');
+assert.equal(policy.requiresKlingMultiShot('veo', 2), false);
+assert.equal(policy.shouldFallbackToDeapi('veo', exhaustedBalance), true, 'an empty fal balance keeps episodes moving on the DeAPI backup');
+assert.equal(policy.shouldFallbackToDeapi('veo', new Error('Veo request failed (422)')), false);
 
 console.log('Video provider policy tests passed.');

@@ -212,7 +212,7 @@ export const SeriesStudio: React.FC<Props> = ({ nicheName, secondsLeft, onUsageC
   const endFrameInputRef = useRef<HTMLInputElement | null>(null);
   const [startFrame, setStartFrame] = useState<BrandMediaAsset | null>(null);
   const [endFrame, setEndFrame] = useState<BrandMediaAsset | null>(null);
-  const [videoProvider, setVideoProvider] = useState<'fal' | 'deapi' | 'auto'>('fal');
+  const [videoProvider, setVideoProvider] = useState<'veo' | 'fal' | 'deapi' | 'auto'>('fal');
   const [videoQuality, setVideoQuality] = useState<'balanced' | 'quality'>('balanced');
   const [falEnabled, setFalEnabled] = useState(false);
   const [deapiEnabled, setDeapiEnabled] = useState(false);
@@ -315,13 +315,14 @@ export const SeriesStudio: React.FC<Props> = ({ nicheName, secondsLeft, onUsageC
 
   useEffect(() => {
     let active = true;
-    api.get<{ provider: 'fal' | 'deapi' | 'auto'; models: { slug: string; name: string; description: string; supportsTextToVideo: boolean; supportsImageToVideo: boolean; supportsLastFrame: boolean; supportsAudioToVideo: boolean; supportsNativeAudio: boolean; minDurationSeconds: number; maxDurationSeconds: number; durationLabel: string; supportsStoryClipDurations: boolean }[]; falEnabled: boolean; deapiEnabled: boolean; availableProviders: string[] }>('/video/models')
+    api.get<{ provider: 'veo' | 'fal' | 'deapi' | 'auto'; models: { slug: string; name: string; description: string; supportsTextToVideo: boolean; supportsImageToVideo: boolean; supportsLastFrame: boolean; supportsAudioToVideo: boolean; supportsNativeAudio: boolean; minDurationSeconds: number; maxDurationSeconds: number; durationLabel: string; supportsStoryClipDurations: boolean }[]; falEnabled: boolean; deapiEnabled: boolean; availableProviders: string[] }>('/video/models')
       .then((result) => {
         if (!active) return;
         setFalEnabled(result.falEnabled);
         setDeapiEnabled(result.deapiEnabled);
-        const defaultChoice = result.availableProviders.includes(result.provider) ? result.provider : (result.falEnabled ? 'fal' : result.deapiEnabled ? 'deapi' : result.provider);
-        setVideoProvider(defaultChoice as 'fal' | 'deapi' | 'auto');
+        // Veo is the drama engine: real-looking actors speaking their lines. It falls back to DeAPI by itself if fal.ai runs out of credit.
+        const defaultChoice = result.availableProviders.includes('veo') ? 'veo' : result.availableProviders.includes(result.provider) ? result.provider : (result.falEnabled ? 'fal' : result.deapiEnabled ? 'deapi' : result.provider);
+        setVideoProvider(defaultChoice as 'veo' | 'fal' | 'deapi' | 'auto');
         setVideoModels(result.models || []);
         if (result.models?.length && !result.models.some((model) => model.slug === videoModel)) setVideoModel((result.models.find((model) => model.supportsStoryClipDurations) || result.models[0]).slug);
         setVideoModelsError('');
@@ -1041,14 +1042,15 @@ export const SeriesStudio: React.FC<Props> = ({ nicheName, secondsLeft, onUsageC
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
             <label className="block space-y-1">
               <span className="text-[11px] font-medium text-slate-400">Video engine for this production</span>
-              <select value={videoProvider} onChange={(event) => setVideoProvider(event.target.value as 'fal' | 'deapi' | 'auto')} className={selectCls}>
+              <select value={videoProvider} onChange={(event) => setVideoProvider(event.target.value as 'veo' | 'fal' | 'deapi' | 'auto')} className={selectCls}>
+                {falEnabled && <option value="veo">Veo 3.1 · Drama with real voices & lip sync (recommended)</option>}
                 {falEnabled && <option value="fal">FAL · Kling / FAL video models</option>}
                 {deapiEnabled && <option value="deapi">DeAPI · select from live model list</option>}
                 {falEnabled && deapiEnabled && <option value="auto">Automatic · FAL first, DeAPI backup</option>}
               </select>
-              <p className="text-[10px] text-slate-500">The choice is saved on this production. FAL and DeAPI selections are strict; Automatic is the only mode that can fail over between them.</p>
+              <p className="text-[10px] text-slate-500">The choice is saved on this production. Veo 3.1 makes DramaBox-style 8-second shots where the cast speak their lines with matching lip movement, keeping the same faces from scene to scene. If fal.ai runs out of credit, Veo and FAL switch to DeAPI so the episode still finishes.</p>
             </label>
-            <span className="mb-0.5 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-center text-[9px] font-semibold uppercase tracking-wide text-slate-400">{videoProvider === 'auto' ? 'Automatic failover' : videoProvider === 'deapi' ? 'DeAPI engine' : 'FAL engine'}</span>
+            <span className="mb-0.5 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-center text-[9px] font-semibold uppercase tracking-wide text-slate-400">{videoProvider === 'veo' ? 'Veo · talking actors' : videoProvider === 'auto' ? 'Automatic failover' : videoProvider === 'deapi' ? 'DeAPI engine' : 'FAL engine'}</span>
           </div>
           {falEnabled && (videoProvider === 'fal' || videoProvider === 'auto') && (
             <label className="block space-y-1 border-t border-slate-800 pt-3">
@@ -1111,7 +1113,8 @@ export const SeriesStudio: React.FC<Props> = ({ nicheName, secondsLeft, onUsageC
             <legend className="px-1 text-xs font-semibold text-slate-200">Video engine for this part</legend>
             <label className="block space-y-1">
               <span className="text-[11px] font-medium text-slate-400">Choose the rendering provider</span>
-              <select value={videoProvider} onChange={(event) => setVideoProvider(event.target.value as 'fal' | 'deapi' | 'auto')} className={selectCls}>
+              <select value={videoProvider} onChange={(event) => setVideoProvider(event.target.value as 'veo' | 'fal' | 'deapi' | 'auto')} className={selectCls}>
+                {falEnabled && <option value="veo">Veo 3.1 · Drama with real voices & lip sync (recommended)</option>}
                 {falEnabled && <option value="fal">FAL · Kling / FAL video models</option>}
                 {deapiEnabled && <option value="deapi">DeAPI · choose model</option>}
                 {falEnabled && deapiEnabled && <option value="auto">Automatic · FAL first, DeAPI backup</option>}

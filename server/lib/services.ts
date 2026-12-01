@@ -6,6 +6,7 @@ import { deapiAudioMime, deapiAudioSyncFrames, supportsDeapiAudioSyncModel } fro
 import { isRecentTrendSource, normalizeTrendPublishedAt, TREND_FRESHNESS_DAYS } from './trend-freshness.js';
 import { buildTrendSearchQueries } from './trend-search-plan.js';
 import { resolveFalVideoModel, resolveFalPromptExpansionMode, type FalVideoQuality } from './fal-video-profile.js';
+import { veoEndpoint, type VeoMode } from './veo.js';
 
 export const ENV_ALIASES: Record<string, string[]> = {
   GEMINI_API_KEY: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_API_KEY', 'GEMINI_KEY', 'GOOGLE_AI_API_KEY'],
@@ -1579,6 +1580,29 @@ export async function falReferenceVideoSubmit(prompt: string, referenceImageUrls
     const detail = typeof d?.detail === 'string' ? d.detail : d?.detail ? JSON.stringify(d.detail) : '';
     const exhausted = /exhausted balance|user is locked/i.test(detail);
     throw new HttpError(424, r.status === 401 ? 'fal.ai rejected the API key. Check FAL_KEY.' : exhausted || r.status === 402 ? 'fal.ai video credits are exhausted.' : `Reference video request failed (${r.status}${detail ? `: ${detail.slice(0, 160)}` : ''}).`, 'FAL');
+  }
+  return { requestId: String(d.request_id), statusUrl: String(d.status_url), responseUrl: String(d.response_url) };
+}
+
+/** Veo 3.1 Fast: one 8 second shot with native, lip-synced dialogue audio. Polled with falStatus like every fal job. */
+export async function falVeoSubmit(mode: VeoMode, body: Record<string, unknown>) {
+  let r: Response;
+  try {
+    r = await fetch(`https://queue.fal.run/${veoEndpoint(mode)}`, {
+      method: 'POST', headers: falHeaders(), body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
+    });
+  } catch (e: any) {
+    throw new HttpError(424, e?.name === 'TimeoutError' ? 'Veo did not respond in time.' : 'Could not reach Veo on fal.ai.', 'FAL_VEO');
+  }
+  const d: any = await r.json().catch(() => ({}));
+  if (!r.ok || !d.request_id || !d.status_url || !d.response_url) {
+    console.error('fal Veo submit failed', r.status, d);
+    const detail = typeof d?.detail === 'string' ? d.detail : d?.detail ? JSON.stringify(d.detail) : '';
+    throw new HttpError(424, r.status === 401 || r.status === 403
+      ? 'fal.ai rejected the Veo request. Check FAL_KEY and model access.'
+      : r.status === 402 || /exhausted balance|insufficient balance|user is locked/i.test(detail)
+        ? 'fal.ai does not have enough credit for Veo. Add fal.ai credit.'
+        : `Veo request failed (${r.status}${detail ? `: ${detail.slice(0, 160)}` : ''}).`, 'FAL_VEO');
   }
   return { requestId: String(d.request_id), statusUrl: String(d.status_url), responseUrl: String(d.response_url) };
 }
