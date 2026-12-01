@@ -22,8 +22,23 @@ export const PLANS: Record<Tier, { name: string; monthly: number; annual: number
 export const TIERS = Object.keys(PLANS) as Tier[];
 
 /** Flutterwave payment-plan IDs are created in the Flutterwave dashboard and supplied via env vars. */
+/**
+ * Older names some workspaces used for the monthly plan IDs. FLW_PLAN_<TIER>_<CYCLE> always wins when set,
+ * so renaming the variables later changes nothing.
+ */
+const PLAN_ID_ALIASES: Record<string, string[]> = {
+  FLW_PLAN_PRO_MONTHLY: ['FLW_PRO_GROWTH_ENGINE', 'FLW_PRO_GROWYH_ENGINE', 'FLW_PLAN_PRO'],
+  FLW_PLAN_AGENCY_MONTHLY: ['FLW_AGENCY_AND_SCALE', 'FLW_AGENCY_SCALE', 'FLW_PLAN_AGENCY'],
+  FLW_PLAN_STARTER_MONTHLY: ['FLW_STARTER_CREATOR', 'FLW_PLAN_STARTER'],
+};
+
 export function planId(tier: Tier, cycle: Cycle): string | undefined {
-  return process.env[`FLW_PLAN_${tier.toUpperCase()}_${cycle.toUpperCase()}`];
+  const key = `FLW_PLAN_${tier.toUpperCase()}_${cycle.toUpperCase()}`;
+  for (const name of [key, ...(PLAN_ID_ALIASES[key] || [])]) {
+    const value = String(process.env[name] || '').trim();
+    if (value) return value;
+  }
+  return undefined;
 }
 
 export function tierFromPlanId(id?: string | number | null): { tier: Tier; cycle: Cycle } | null {

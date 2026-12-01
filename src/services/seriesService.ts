@@ -112,7 +112,7 @@ export interface CreateEpisodeRequest {
   characterReferences?: boolean;
   brandKit?: { brandName?: string; tagline?: string; primaryColor?: string; cta?: string; url?: string; logoAssetId?: string; referenceAssetIds?: string[]; startFrameAssetId?: string; endFrameAssetId?: string };
   /** Exact deAPI catalogue slug; applied only when server provider routing reaches deAPI. */
-  videoProvider?: 'fal' | 'deapi' | 'auto';
+  videoProvider?: 'veo' | 'fal' | 'deapi' | 'auto';
   videoModel?: string;
   /** Balanced keeps the lower-cost Turbo endpoint; quality selects regular H3 Max where applicable. */
   videoQuality?: 'balanced' | 'quality';

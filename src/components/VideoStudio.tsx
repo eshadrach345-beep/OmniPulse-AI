@@ -157,7 +157,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>(''); // no voice is chosen for the user
   const [selectedSeconds, setSelectedSeconds] = useState<number>(5);
   const [videoQuality, setVideoQuality] = useState<'balanced' | 'quality'>('balanced');
-  const [videoProvider, setVideoProvider] = useState<'fal' | 'deapi' | 'auto'>('fal');
+  const [videoProvider, setVideoProvider] = useState<'veo' | 'fal' | 'deapi' | 'auto'>('fal');
   const [falEnabled, setFalEnabled] = useState(false);
   const [deapiEnabled, setDeapiEnabled] = useState(false);
   const [deapiModels, setDeapiModels] = useState<DeapiVideoModelOption[]>([]);
@@ -195,7 +195,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
 
   useEffect(() => {
     let active = true;
-    api.get<{ provider: 'fal' | 'deapi' | 'auto'; models: DeapiVideoModelOption[]; falEnabled: boolean; deapiEnabled: boolean }>('/video/models')
+    api.get<{ provider: 'veo' | 'fal' | 'deapi' | 'auto'; models: DeapiVideoModelOption[]; falEnabled: boolean; deapiEnabled: boolean }>('/video/models')
       .then((result) => {
         if (!active) return;
         setFalEnabled(!!result.falEnabled);
@@ -1228,13 +1228,14 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                 <select
                   value={videoProvider}
                   onChange={(event) => {
-                    const next = event.target.value as 'fal' | 'deapi' | 'auto';
+                    const next = event.target.value as 'veo' | 'fal' | 'deapi' | 'auto';
                     setVideoProvider(next);
                     if (next !== 'deapi' && selectedSeconds > 10) setSelectedSeconds(10);
                     if (next !== 'deapi') setVideoOpeningFrame(null);
                   }}
                   className="w-full rounded-lg bg-slate-950 border border-slate-800 p-2.5 text-xs text-white"
                 >
+                  {falEnabled && <option value="veo">Veo 3.1 · realistic video with sound (6 or 8 seconds)</option>}
                   {falEnabled && <option value="fal">FAL · current short-clip engine (5–10 seconds)</option>}
                   {deapiEnabled && <option value="deapi">DeAPI · direct model generation (up to 30 seconds where supported)</option>}
                   {falEnabled && deapiEnabled && <option value="auto">Automatic · FAL first, DeAPI backup (5–10 seconds)</option>}
