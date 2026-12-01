@@ -376,8 +376,18 @@ var PLANS = {
   agency: { name: "Agency & Scale", monthly: 99, annual: 79, channels: 7, secondsPerMonth: 250, videosPerMonth: 50, quality: "Up to Full HD (1080p on Kling; about 1024px tall on the DeAPI backup)", resolution: "1080P" }
 };
 var TIERS = Object.keys(PLANS);
+var PLAN_ID_ALIASES = {
+  FLW_PLAN_PRO_MONTHLY: ["FLW_PRO_GROWTH_ENGINE", "FLW_PRO_GROWYH_ENGINE", "FLW_PLAN_PRO"],
+  FLW_PLAN_AGENCY_MONTHLY: ["FLW_AGENCY_AND_SCALE", "FLW_AGENCY_SCALE", "FLW_PLAN_AGENCY"],
+  FLW_PLAN_STARTER_MONTHLY: ["FLW_STARTER_CREATOR", "FLW_PLAN_STARTER"]
+};
 function planId(tier, cycle) {
-  return process.env[`FLW_PLAN_${tier.toUpperCase()}_${cycle.toUpperCase()}`];
+  const key = `FLW_PLAN_${tier.toUpperCase()}_${cycle.toUpperCase()}`;
+  for (const name of [key, ...PLAN_ID_ALIASES[key] || []]) {
+    const value = String(process.env[name] || "").trim();
+    if (value) return value;
+  }
+  return void 0;
 }
 function tierFromPlanId(id) {
   if (id === void 0 || id === null || id === "") return null;
@@ -560,9 +570,9 @@ function isRecentTrendSource(value, now = Date.now(), maxDays = TREND_FRESHNESS_
 
 // server/lib/trend-search-plan.ts
 function buildTrendSearchQueries(niche, customQuery = "", now = /* @__PURE__ */ new Date()) {
-  const clean2 = (value) => String(value || "").replace(/["\r\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
-  const topic = clean2(niche) || "Tech and AI";
-  const focus = clean2(customQuery);
+  const clean3 = (value) => String(value || "").replace(/["\r\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+  const topic = clean3(niche) || "Tech and AI";
+  const focus = clean3(customQuery);
   const date = now.toISOString().slice(0, 10);
   const year = String(now.getUTCFullYear());
   const prefix = '"' + topic + '"';
@@ -612,6 +622,88 @@ function resolveFalPromptExpansionMode(quality = "balanced", configuredMode) {
   const configured = String(configuredMode || "").trim().toLowerCase();
   if (configured === "disabled" || configured === "balanced" || configured === "quality") return configured;
   return quality === "quality" ? "quality" : "balanced";
+}
+
+// server/lib/veo.ts
+var VEO_CLIP_SECONDS = 8;
+var VEO_PROMPT_MAX = 3600;
+function veoEndpoint(mode) {
+  if (mode === "image") return "fal-ai/veo3.1/fast/image-to-video";
+  if (mode === "reference") return "fal-ai/veo3.1/fast/reference-to-video";
+  return "fal-ai/veo3.1/fast";
+}
+function veoAspect(aspect) {
+  return aspect === "16:9" ? "16:9" : "9:16";
+}
+function veoResolution(resolution) {
+  return String(resolution).toUpperCase() === "1080P" ? "1080p" : "720p";
+}
+function veoDuration(seconds) {
+  if (seconds <= 4) return "4s";
+  if (seconds <= 6) return "6s";
+  return "8s";
+}
+var clean = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+function cut(text, max) {
+  if (text.length <= max) return text;
+  const slice = text.slice(0, max);
+  const stop = Math.max(slice.lastIndexOf(". "), slice.lastIndexOf("! "), slice.lastIndexOf("? "));
+  return (stop > max * 0.6 ? slice.slice(0, stop + 1) : slice).trim();
+}
+function stripSpokenLines(prompt) {
+  return String(prompt || "").replace(/(?:The off-screen narrator|[A-Z][\w'-]*(?: [A-Z][\w'-]*){0,3}), using [^"]{0,180}? speaks in English with an? [^"]{0,80}? delivery: "[^"]*"\.?(?: The visible action during this line is [^.]*\.)?/g, "").replace(/The quoted English lines are the complete spoken performance for this clip[^.]*\.(?: Each named character delivers their own line[^.]*\.)?(?: Speech ends after the final quoted line[^.]*\.)?/g, "").replace(/The picture remains a silent performance while\s+The narrator stays off-screen\./g, "The picture remains a silent performance.").replace(/\s{2,}/g, " ").trim();
+}
+function voiceFor(speaker, characters) {
+  const c = characters.find((x) => x.name.toLowerCase() === speaker.toLowerCase());
+  if (c?.voice) return c.voice;
+  return c?.gender === "female" ? "a natural female voice" : "a natural male voice";
+}
+function veoDialogue(lines, characters) {
+  const spoken = lines.filter((l) => clean(l.text, 400));
+  if (!spoken.length) return "No one speaks in this shot; the story is told through performance, natural sound and a soft score.";
+  const said = spoken.map((l) => {
+    const words2 = clean(l.text, 400).replace(/"/g, "'");
+    const how = clean(l.emotion, 40).replace(/[.\s]+$/, "");
+    if (l.speaker.toLowerCase() === "narrator") return `An off-screen narrator (${voiceFor("narrator", characters)}) says${how ? ` in a ${how} tone` : ""}: "${words2}"`;
+    return `${clean(l.speaker, 40)} (${voiceFor(l.speaker, characters)}) says${how ? ` with a ${how} delivery` : ""}: "${words2}"`;
+  });
+  return `Dialogue, spoken aloud in English in this exact order, each line once, with accurate lip sync on the speaking actor: ${said.join(" Then ")}. Lines are delivered at a natural, brisk conversational pace and finish inside the ${VEO_CLIP_SECONDS}-second shot. Listeners stay silent and react with their eyes and posture.`;
+}
+function buildVeoPrompt(o) {
+  const vertical = veoAspect(o.aspect || "9:16") === "9:16";
+  const style = o.commercial ? `Premium photorealistic ${vertical ? "vertical 9:16" : "widescreen 16:9"} brand commercial with real people, polished cinematic lighting and product-accurate detail.` : `Photorealistic live-action ${vertical ? "vertical 9:16" : "widescreen 16:9"} short drama in the style of premium mobile series apps: real actors with natural skin texture, expressive emotional performances, cinematic lighting, shallow depth of field, film-grade colour.`;
+  const refs = (o.references || []).filter((r) => r.name && r.url);
+  const guide = o.mode === "reference" && refs.length ? `Reference images: ${refs.map((r, i) => `image ${i + 1} is ${clean(r.name, 90)}`).join("; ")}. Keep these exact faces, hair, wardrobe and set design; do not recast or redesign them.` : o.mode === "image" ? "Begin on the supplied first frame and keep the same people, faces, wardrobe, props and location lighting." : "";
+  const sound = "Native audio: realistic voices, room tone and action foley; any score stays soft beneath the voices. No subtitles, captions, on-screen text, logos or watermarks.";
+  const dialogue = o.lines ? veoDialogue(o.lines, o.characters || []) : "";
+  const fixed = [style, guide].filter(Boolean).join(" ");
+  const budget = Math.max(400, VEO_PROMPT_MAX - fixed.length - dialogue.length - sound.length - 4);
+  const action = cut(o.lines ? stripSpokenLines(o.prompt) : String(o.prompt || "").trim(), budget);
+  return [fixed, action, dialogue, sound].filter(Boolean).join(" ");
+}
+function buildVeoBody(o) {
+  const body = {
+    prompt: o.prompt,
+    aspect_ratio: veoAspect(o.aspect),
+    duration: veoDuration(o.seconds ?? VEO_CLIP_SECONDS),
+    resolution: veoResolution(o.resolution),
+    generate_audio: o.audio !== false,
+    auto_fix: true
+  };
+  if (o.mode === "image") {
+    if (!o.imageUrl) throw new Error("Veo image-to-video needs a first frame.");
+    body.image_url = o.imageUrl;
+  }
+  if (o.mode === "reference") {
+    const urls = (o.imageUrls || []).filter((u) => /^https:\/\//i.test(String(u))).slice(0, 3);
+    if (!urls.length) throw new Error("Veo reference-to-video needs at least one reference image.");
+    body.image_urls = urls;
+  }
+  if (o.mode !== "reference") {
+    body.negative_prompt = "subtitles, captions, on-screen text, watermark, logo, distorted face, extra fingers, duplicated person, cartoon, CGI look";
+    if (Number.isInteger(o.seed)) body.seed = o.seed;
+  }
+  return body;
 }
 
 // server/lib/services.ts
@@ -736,14 +828,14 @@ async function discoverModels(key) {
   }
 }
 function extractJson(text) {
-  const clean2 = text.replace(/```json/gi, "").replace(/```/g, "").trim();
+  const clean3 = text.replace(/```json/gi, "").replace(/```/g, "").trim();
   try {
-    return JSON.parse(clean2);
+    return JSON.parse(clean3);
   } catch {
   }
-  const start = clean2.indexOf("{"), end = clean2.lastIndexOf("}");
+  const start = clean3.indexOf("{"), end = clean3.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error("The model returned no JSON.");
-  return JSON.parse(clean2.slice(start, end + 1));
+  return JSON.parse(clean3.slice(start, end + 1));
 }
 var lastGood = null;
 var GeminiFail = class extends Error {
@@ -2067,6 +2159,26 @@ async function falReferenceVideoSubmit(prompt, referenceImageUrls, resolution = 
   }
   return { requestId: String(d.request_id), statusUrl: String(d.status_url), responseUrl: String(d.response_url) };
 }
+async function falVeoSubmit(mode, body) {
+  let r;
+  try {
+    r = await fetch(`https://queue.fal.run/${veoEndpoint(mode)}`, {
+      method: "POST",
+      headers: falHeaders(),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(3e4)
+    });
+  } catch (e) {
+    throw new HttpError(424, e?.name === "TimeoutError" ? "Veo did not respond in time." : "Could not reach Veo on fal.ai.", "FAL_VEO");
+  }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.request_id || !d.status_url || !d.response_url) {
+    console.error("fal Veo submit failed", r.status, d);
+    const detail = typeof d?.detail === "string" ? d.detail : d?.detail ? JSON.stringify(d.detail) : "";
+    throw new HttpError(424, r.status === 401 || r.status === 403 ? "fal.ai rejected the Veo request. Check FAL_KEY and model access." : r.status === 402 || /exhausted balance|insufficient balance|user is locked/i.test(detail) ? "fal.ai does not have enough credit for Veo. Add fal.ai credit." : `Veo request failed (${r.status}${detail ? `: ${detail.slice(0, 160)}` : ""}).`, "FAL_VEO");
+  }
+  return { requestId: String(d.request_id), statusUrl: String(d.status_url), responseUrl: String(d.response_url) };
+}
 async function falKlingReferenceSubmit(prompt, referenceImageUrls, resolution = "1080p", seconds = 10, aspect = "9:16", startImageUrl, referenceVideoUrls = [], multiPrompt) {
   const start = /^https:\/\//i.test(String(startImageUrl || "")) ? String(startImageUrl) : void 0;
   const images = referenceImageUrls.filter((u) => /^https:\/\//i.test(String(u))).slice(0, start ? 9 : 10);
@@ -2392,9 +2504,9 @@ function parseStoryBrief(body) {
   const sceneSeconds = Number(body?.sceneSeconds) === 10 ? 10 : 20;
   const mood = typeof body?.mood === "string" && Object.hasOwn(STORY_MOODS, body.mood) ? body.mood : "cinematic_trailer";
   const cameraProfile = typeof body?.cameraProfile === "string" && Object.hasOwn(CAMERA_PROFILES, body.cameraProfile) ? body.cameraProfile : "steady_pan";
-  const clean2 = (v, max) => String(v ?? "").replace(/\s+/g, " ").replace(/["\u201C\u201D]/g, "'").trim().slice(0, max);
-  const descriptor = clean2(body?.characterLock?.descriptor, 300);
-  const characterLock = descriptor.length >= 10 ? { name: clean2(body?.characterLock?.name, 30), descriptor } : void 0;
+  const clean3 = (v, max) => String(v ?? "").replace(/\s+/g, " ").replace(/["\u201C\u201D]/g, "'").trim().slice(0, max);
+  const descriptor = clean3(body?.characterLock?.descriptor, 300);
+  const characterLock = descriptor.length >= 10 ? { name: clean3(body?.characterLock?.name, 30), descriptor } : void 0;
   const pick = (table, v, fallback) => typeof v === "string" && Object.hasOwn(table, v) ? v : fallback;
   const presentation = pick(PRESENTATIONS, body?.presentation, "movie");
   const genre = pick(GENRES, body?.genre, "auto");
@@ -2851,7 +2963,7 @@ function validateTrendRadarOutput(value, notes) {
 
 // server/lib/assemble.ts
 var RENDER_PROMPT_MAX = 2380;
-var cut = (v, max) => String(v ?? "").trim().slice(0, max);
+var cut2 = (v, max) => String(v ?? "").trim().slice(0, max);
 function toNativeMultiShotPrompt(shots) {
   const valid = shots.filter((shot) => shot && String(shot.prompt || "").trim() && Number.isFinite(shot.duration) && shot.duration > 0).slice(0, 4);
   if (!valid.length) return "";
@@ -2879,7 +2991,7 @@ function toDeapiShotPrompt(shots, mode) {
   return String(mode || "").trim().toLowerCase() === "prose" ? toNativeMultiShotPrompt(shots) : toContinuousTakePrompt(shots);
 }
 function addDeapiCastNotes(prompt, multiPrompt, cast) {
-  const notes = cast.filter((c) => String(c.name || "").trim() && String(c.description || "").trim()).slice(0, 4).map((c) => `${cut(c.name, 40)}: ${cut(c.description, 220)}`);
+  const notes = cast.filter((c) => String(c.name || "").trim() && String(c.description || "").trim()).slice(0, 4).map((c) => `${cut2(c.name, 40)}: ${cut2(c.description, 220)}`);
   if (!notes.length) return { prompt, multiPrompt };
   const lock = `ESTABLISHED CAST APPEARANCE NOTES (text guidance only; no extra image inputs): ${notes.join(" | ")}. These describe the existing named characters, not additional people. Keep their faces, hair, skin tone, build and wardrobe consistent; do not reinterpret or recast them.`;
   return {
@@ -2888,13 +3000,13 @@ function addDeapiCastNotes(prompt, multiPrompt, cast) {
   };
 }
 function buildCommercialShotPrompts(input) {
-  const visual = cut(input.visual, 1050);
-  const action = cut(input.action, 420);
-  const motion = cut(input.cameraMotion, 180) || "a slow, controlled camera move";
+  const visual = cut2(input.visual, 1050);
+  const action = cut2(input.action, 420);
+  const motion = cut2(input.cameraMotion, 180) || "a slow, controlled camera move";
   const lines = (input.spokenLines || []).filter((line) => String(line.text || "").trim());
   const split = Math.ceil(lines.length / 2);
   const voice = (slice) => slice.map(
-    (line) => String(line.speaker || "").toLowerCase() === "narrator" ? `The off-screen narrator says exactly once: "${cut(line.text, 220)}".` : `${cut(line.speaker, 40)} says exactly once: "${cut(line.text, 220)}".`
+    (line) => String(line.speaker || "").toLowerCase() === "narrator" ? `The off-screen narrator says exactly once: "${cut2(line.text, 220)}".` : `${cut2(line.speaker, 40)} says exactly once: "${cut2(line.text, 220)}".`
   ).join(" ");
   const shared = [
     visual,
@@ -3004,11 +3116,11 @@ function assembleParts(o) {
     const visual = imageContinuation ? frameReference ? actionForClip : "The supplied frame already establishes the people, faces, wardrobe, location, lighting and prop positions; preserve them as they are." : actionForClip;
     const reframe = reframeFor(h);
     const fixed = imageContinuation ? frameReference ? "Preserve the established character identities, exact wardrobe, prop designs, location geometry, light direction and screen geography. Follow the new shot composition without duplicating anyone or reversing the 180-degree action axis. Natural stable faces and anatomy; two arms, five distinct fingers, believable grips; no extra limbs, fused fingers, warped faces or duplicate people. " + frame : "Keep the same location, people, wardrobe, props and screen direction, but open on a NEW framing: " + reframe + ". Make the shot size and angle clearly different from the supplied frame so the edit feels directed, keep every person who is speaking or reacting fully inside the frame with their whole face visible and never cut off by the edge, keep each person in exactly the outfit and layers shown in the supplied frame (no sleeves appearing or disappearing, no garment changing), and give the character a different expression and a new physical action from the supplied frame, never the same stare or pose held again. Continue with natural body movement and a clear final position. Natural stable faces and anatomy; two arms, five distinct fingers, believable grips; no extra limbs, fused fingers, warped faces or duplicate people. " + frame : "Natural stable faces and anatomy; two arms, five distinct fingers, believable grips; no extra limbs, fused fingers, warped faces or duplicate people. " + shotDirection + " " + visualStyle + " Preserve the established faces, wardrobe, room geography and carried props.";
-    const safeLead = cut(lead, 520);
+    const safeLead = cut2(lead, 520);
     const maxVisual = Math.max(0, Math.min(1320, RENDER_PROMPT_MAX - safeLead.length - tail.length - 260));
-    const safeVisual = cut(visual, maxVisual);
+    const safeVisual = cut2(visual, maxVisual);
     const fixedBudget = Math.max(0, RENDER_PROMPT_MAX - safeLead.length - safeVisual.length - tail.length - 3);
-    const safeFixed = cut(fixed, fixedBudget);
+    const safeFixed = cut2(fixed, fixedBudget);
     const prompt = [safeLead, safeVisual, safeFixed, tail].filter(Boolean).join(" ");
     let multiPrompt;
     if (presentation === "shortdrama" && !hasOnScreenDialogue && !imageContinuation) {
@@ -3030,10 +3142,10 @@ var stemAlt = PHYSICAL_STEMS.split("|").map((x) => `${x}${x.slice(-1)}?(?:s|es|e
 var PHYSICAL = new RegExp(`^(?:${stemAlt}|${IRREGULAR_PAST})$`, "i");
 var AUX = /^(was|were|is|are|has|had|have|been|be|being|not|never|always|will|would|could|should|can|did|does|do)$/i;
 var wordsOf = (t) => t.trim().split(/\s+/).filter(Boolean);
-var clean = (t) => t.replace(/^["“”'`]+|["“”'`]+$/g, "").trim();
+var clean2 = (t) => t.replace(/^["“”'`]+|["“”'`]+$/g, "").trim();
 var letters = (x = "") => x.replace(/[^A-Za-z']/g, "");
 function isStageDirection(text, speaker, names = []) {
-  const t = clean(text);
+  const t = clean2(text);
   if (!t) return false;
   const w = wordsOf(t);
   if (w.length > 40 || w.length < 2) return false;
@@ -3064,7 +3176,7 @@ function isStageDirection(text, speaker, names = []) {
 }
 var TIME_OR_PLACE_JUMP = /^(?:(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|a few|several|many)\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?|decades?)\s+(?:later|earlier|before|ago)|meanwhile|that (?:night|morning|evening|day)|the (?:next|following) (?:day|morning|night|evening)|later that|earlier that|back (?:at|in|on)|at the same time|once upon a time|long ago|in the beginning)/i;
 function isTimeOrPlaceJump(text) {
-  const t = clean(text);
+  const t = clean2(text);
   return wordsOf(t).length <= 14 && TIME_OR_PLACE_JUMP.test(t);
 }
 function refineScene(lines, opts) {
@@ -3075,7 +3187,7 @@ function refineScene(lines, opts) {
   const budget = policy.narratorCarriesStory ? Infinity : Math.max(2, Math.ceil(policy.scenes / 4));
   const seen = /* @__PURE__ */ new Set();
   for (const l of lines) {
-    const text = clean(l.text);
+    const text = clean2(l.text);
     if (!text) continue;
     const key = `${l.speaker.toLowerCase()}|${text.toLowerCase().replace(/[^a-z0-9 ]/g, "")}`;
     if (seen.has(key)) continue;
@@ -3923,21 +4035,24 @@ async function sampleVideoFileFrames(file, count = 3) {
 // server/lib/video-provider-policy.ts
 function parseVideoProvider(value) {
   const provider = String(value || "fal").trim().toLowerCase();
-  if (provider === "fal" || provider === "deapi" || provider === "auto") return provider;
-  throw new Error("VIDEO_PROVIDER must be fal, deapi, or auto.");
+  if (provider === "fal" || provider === "deapi" || provider === "auto" || provider === "veo") return provider;
+  throw new Error("VIDEO_PROVIDER must be veo, fal, deapi, or auto.");
+}
+function isVeoProvider(provider) {
+  return provider === "veo";
 }
 function isFalCreditExhaustion(error) {
   const message = String(error?.message || error || "");
   return /fal(?:\.ai)?[^\n]*(?:credit|balance|locked|insufficient)|(?:exhausted|insufficient)[^\n]*(?:fal(?:\.ai)?|video credits?|balance)|user is locked/i.test(message);
 }
 function shouldFallbackToDeapi(provider, error) {
-  return provider === "auto" || provider === "fal" && isFalCreditExhaustion(error);
+  return provider === "auto" || (provider === "fal" || provider === "veo") && isFalCreditExhaustion(error);
 }
 function shouldAttemptKlingMultiShot(provider, hasFalKey, shotCount) {
-  return provider !== "deapi" && hasFalKey && shotCount > 0;
+  return provider !== "deapi" && provider !== "veo" && hasFalKey && shotCount > 0;
 }
 function requiresKlingMultiShot(provider, shotCount) {
-  return provider !== "deapi" && shotCount > 0;
+  return provider !== "deapi" && provider !== "veo" && shotCount > 0;
 }
 
 // server/lib/video-quality-gate.ts
@@ -5135,8 +5250,8 @@ var videoModelCatalogue = async ({ req, res }) => {
   const falEnabled = !!lookupEnv("FAL_KEY");
   const deapiEnabled = !!lookupEnv("DEAPI_API_KEY");
   const models = deapiEnabled ? await deapiVideoModels() : [];
-  const availableProviders = [falEnabled ? "fal" : null, deapiEnabled ? "deapi" : null, falEnabled && deapiEnabled ? "auto" : null].filter(Boolean);
-  json(res, 200, { provider, models, falEnabled, deapiEnabled, availableProviders });
+  const availableProviders = [falEnabled ? "veo" : null, falEnabled ? "fal" : null, deapiEnabled ? "deapi" : null, falEnabled && deapiEnabled ? "auto" : null].filter(Boolean);
+  json(res, 200, { provider, models, falEnabled, deapiEnabled, availableProviders, recommended: falEnabled ? "veo" : provider });
 };
 var youtubeGrowthKit = async ({ req, res, body }) => {
   const { row } = await requireAccess(req);
@@ -5328,12 +5443,12 @@ function scriptUnits(script, maxWords, proseSpoken = false) {
     action = `${action} ${t}`.trim();
   };
   const push = (speaker, text) => {
-    const clean2 = text.replace(/[([]([^)\]]*)[)\]]/g, (_, t) => {
+    const clean3 = text.replace(/[([]([^)\]]*)[)\]]/g, (_, t) => {
       if (!cue) cue = String(t).trim();
       return " ";
     }).replace(/\s+/g, " ").replace(/^["“”']+|["“”']+$/g, "").trim();
-    if (!clean2) return;
-    const sentences = clean2.match(/[^.!?…]+[.!?…]+["”']?|[^.!?…]+$/g) || [clean2];
+    if (!clean3) return;
+    const sentences = clean3.match(/[^.!?…]+[.!?…]+["”']?|[^.!?…]+$/g) || [clean3];
     let first = true;
     for (const sent of sentences) {
       const w = words(sent);
@@ -5551,12 +5666,12 @@ async function adaptPastedScript(row, user, input) {
 function fitText(text, max) {
   const words2 = text.trim().split(/\s+/);
   if (words2.length <= max) return text.trim();
-  const cut2 = words2.slice(0, max).join(" ");
-  const end = Math.max(cut2.lastIndexOf(". "), cut2.lastIndexOf("! "), cut2.lastIndexOf("? "));
-  if (end > cut2.length * 0.4) return cut2.slice(0, end + 1);
-  const comma = cut2.lastIndexOf(", ");
-  if (comma > cut2.length * 0.5) return `${cut2.slice(0, comma)}.`;
-  return `${cut2.replace(/[,;:\s]+$/, "")}.`;
+  const cut3 = words2.slice(0, max).join(" ");
+  const end = Math.max(cut3.lastIndexOf(". "), cut3.lastIndexOf("! "), cut3.lastIndexOf("? "));
+  if (end > cut3.length * 0.4) return cut3.slice(0, end + 1);
+  const comma = cut3.lastIndexOf(", ");
+  if (comma > cut3.length * 0.5) return `${cut3.slice(0, comma)}.`;
+  return `${cut3.replace(/[,;:\s]+$/, "")}.`;
 }
 function splitLine(text, maxWords) {
   const words2 = text.trim().split(/\s+/);
@@ -5610,12 +5725,12 @@ function finishStory(ctx, d, input) {
   const characters = [];
   const byName = /* @__PURE__ */ new Map();
   const addChar = (name, role = "", gender = "male", description = "", voice = "", kind = "", referenceImageUrl = "") => {
-    const clean2 = str(name, 30);
-    if (!clean2 || characters.length >= 4) return;
-    const key = clean2.toLowerCase();
+    const clean3 = str(name, 30);
+    if (!clean3 || characters.length >= 4) return;
+    const key = clean3.toLowerCase();
     if (byName.has(key)) return;
     byName.set(key, characters.length);
-    characters.push({ id: `c${characters.length + 1}`, name: clean2, role: str(role, 60), gender: gender === "female" ? "female" : "male", voice: str(voice, 90), description: str(description, 400), kind: kind === "animal" || kind === "creature" ? kind : "human", referenceImageUrl: /^https:\/\//i.test(String(referenceImageUrl || "")) ? referenceImageUrl : void 0 });
+    characters.push({ id: `c${characters.length + 1}`, name: clean3, role: str(role, 60), gender: gender === "female" ? "female" : "male", voice: str(voice, 90), description: str(description, 400), kind: kind === "animal" || kind === "creature" ? kind : "human", referenceImageUrl: /^https:\/\//i.test(String(referenceImageUrl || "")) ? referenceImageUrl : void 0 });
   };
   const modelChars = Array.isArray(d.characters) ? d.characters : [];
   if (continuity?.characters.length) {
@@ -5921,6 +6036,17 @@ async function submitToProvider(prompt, reso, seconds, aspect, multiPrompt, vide
     return { statusUrl: j.statusUrl, responseUrl: j.responseUrl };
   };
   if (provider === "deapi") return viaDeapi();
+  if (isVeoProvider(provider)) {
+    try {
+      const veoPrompt = buildVeoPrompt({ prompt, mode: "text", aspect });
+      const j = await falVeoSubmit("text", buildVeoBody({ prompt: veoPrompt, mode: "text", aspect, resolution: reso, seconds, seed: seedOverride }));
+      return { statusUrl: j.statusUrl, responseUrl: j.responseUrl };
+    } catch (e) {
+      if (!shouldFallbackToDeapi(provider, e) || !lookupEnv("DEAPI_API_KEY")) throw e;
+      console.warn("fal.ai credit exhausted for Veo; using configured deAPI backup:", e?.message);
+      return viaDeapi();
+    }
+  }
   if (provider === "fal") {
     try {
       return await viaFal();
@@ -5966,7 +6092,7 @@ var videoRender = async ({ req, res, body }) => {
     if (![5, 10].includes(requestedSeconds)) {
       throw new HttpError(400, "FAL and Automatic currently support 5- or 10-second clips in this creator. Select DeAPI and a model that supports 30 seconds for a longer single clip.", "VIDEO_DURATION_PROVIDER");
     }
-    seconds = requestedSeconds;
+    seconds = isVeoProvider(provider) ? Number(veoDuration(requestedSeconds).replace("s", "")) : requestedSeconds;
   }
   if (provider === "auto" && seconds > 10) {
     throw new HttpError(400, "A 30-second request must use DeAPI directly. Automatic starts with FAL, which does not accept this duration.", "VIDEO_DURATION_PROVIDER");
@@ -6345,6 +6471,13 @@ var cronDispatch = async ({ req, res, query }) => {
   const secret = process.env.CRON_SECRET;
   const given = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "") || query.get("key") || "";
   if (!secret || sha256(given) !== sha256(secret)) throw new HttpError(401, "Unauthorized");
+  const every = Math.max(5, Math.min(240, Math.round(Number(process.env.CRON_DB_EVERY_MINUTES)) || 30));
+  const minute = Math.floor(Date.now() / 6e4);
+  if (query.get("force") !== "1" && minute % every >= 6) {
+    json(res, 200, { skipped: true, reason: "quiet window (protects the database quota)", nextCheckInMinutes: every - minute % every });
+    return;
+  }
+  await ensureSchema();
   const due = await sql()`UPDATE scheduled_posts SET status='running' WHERE id IN (
       SELECT id FROM scheduled_posts WHERE status='pending' AND due_at <= now() ORDER BY due_at LIMIT 10) RETURNING *`;
   for (const j of due) {
@@ -6732,6 +6865,7 @@ var episodeCreate = async ({ req, res, body }) => {
   } catch (e) {
     throw new HttpError(400, e?.message || "Choose a supported video provider.", "VIDEO_PROVIDER");
   }
+  if (videoProvider === "veo" && !lookupEnv("FAL_KEY")) throw new HttpError(424, "Veo runs on fal.ai, which is not configured on this account. Add FAL_KEY in Vercel or choose another engine.", "VIDEO_PROVIDER_UNAVAILABLE");
   if (videoProvider === "fal" && !lookupEnv("FAL_KEY")) throw new HttpError(424, "FAL is not configured on this account. Choose DeAPI or add FAL_KEY in Vercel.", "VIDEO_PROVIDER_UNAVAILABLE");
   if (videoProvider === "deapi" && !lookupEnv("DEAPI_API_KEY")) throw new HttpError(424, "DeAPI is not configured on this account. Choose FAL or add DEAPI_API_KEY in Vercel.", "VIDEO_PROVIDER_UNAVAILABLE");
   if (videoProvider === "auto" && !lookupEnv("FAL_KEY") && !lookupEnv("DEAPI_API_KEY")) throw new HttpError(424, "No video provider is configured. Add FAL_KEY or DEAPI_API_KEY in Vercel.", "VIDEO_PROVIDER_UNAVAILABLE");
@@ -6779,7 +6913,7 @@ var episodeCreate = async ({ req, res, body }) => {
     createdProject = true;
   }
   const episodeId = newId("ep");
-  const settings = { format: input.format, look: input.look, aspect: input.aspect, niche: input.niche, brief: input.brief, variationSeed: input.variationSeed, mode, script, direction, brandKit: hasBrandKit ? brandKit : null, videoProvider, videoModel: videoModel || void 0, videoQuality, reviewFirst: body.reviewFirst === true, characterReferences: body.characterReferences === true || videoProvider === "deapi" && !!lookupEnv("FAL_KEY"), approved: false };
+  const settings = { format: input.format, look: input.look, aspect: input.aspect, niche: input.niche, brief: input.brief, variationSeed: input.variationSeed, mode, script, direction, brandKit: hasBrandKit ? brandKit : null, videoProvider, videoModel: videoModel || void 0, videoQuality, reviewFirst: body.reviewFirst === true, characterReferences: body.characterReferences === true || (videoProvider === "deapi" || videoProvider === "veo") && !!lookupEnv("FAL_KEY"), approved: false };
   try {
     await sql()`INSERT INTO episodes (id, project_id, part_number, prompt_input, status, brief) VALUES (${episodeId}, ${projectId}, ${partNumber}, ${input.idea}, 'PROCESSING', ${jsonb(settings)}::jsonb)`;
   } catch (e) {
@@ -6869,6 +7003,7 @@ async function loadDeapiAnchorFrame(url) {
 }
 async function startPart(row, user, spec) {
   const source = await reserveSource(row, user, PART_SECONDS);
+  let renderedSeconds = PART_SECONDS;
   await rateLimit(`render:${row.id}`, 300, 3600);
   const reso = PLANS[user.tier]?.resolution || "480P";
   let provider;
@@ -6882,7 +7017,36 @@ async function startPart(row, user, spec) {
   const deapiMultiPrompt = deapiCast.multiPrompt;
   const deapiAnimationPrompt = deapiMultiPrompt?.length ? `${deapiPrompt} ${toDeapiShotPrompt(deapiMultiPrompt, lookupEnv("DEAPI_MULTISHOT_MODE")?.value)}` : deapiPrompt;
   let job;
-  if (shouldAttemptKlingMultiShot(provider, !!lookupEnv("FAL_KEY"), spec.multiPrompt?.length || 0)) {
+  if (isVeoProvider(provider)) {
+    if (!lookupEnv("FAL_KEY")) throw new HttpError(500, "Veo runs on fal.ai. Add FAL_KEY in Vercel, or choose another video engine.", "VIDEO_PROVIDER");
+    const refs = [...spec.referenceImages || []].filter((x) => /^https:\/\//i.test(x.url)).sort((a, b) => Number(b.kind === "character" || b.kind === "product") - Number(a.kind === "character" || a.kind === "product")).slice(0, 3);
+    let mode = refs.length ? "reference" : "text";
+    let imageUrl;
+    let frame;
+    try {
+      if (spec.prevUrl) frame = await lastFrameJpeg(spec.prevUrl);
+      else if (spec.startImageUrl) frame = await loadDeapiAnchorFrame(spec.startImageUrl);
+    } catch (frameError) {
+      console.warn("Veo continuation frame unavailable; using cast references instead:", frameError?.message);
+    }
+    if (frame && frame.length <= 8 * 1024 * 1024) {
+      mode = "image";
+      imageUrl = `data:image/jpeg;base64,${frame.toString("base64")}`;
+    }
+    const prompt = buildVeoPrompt({ prompt: spec.prompt, lines: spec.lines, characters: spec.characters, mode, references: refs, aspect: spec.aspect, commercial: spec.commercial });
+    try {
+      const j = await falVeoSubmit(mode, buildVeoBody({ prompt, mode, aspect: spec.aspect, resolution: reso, seconds: VEO_CLIP_SECONDS, imageUrl, imageUrls: refs.map((x) => x.url), seed: spec.seed }));
+      job = { statusUrl: j.statusUrl, responseUrl: j.responseUrl };
+      renderedSeconds = VEO_CLIP_SECONDS;
+    } catch (e) {
+      if (!shouldFallbackToDeapi(provider, e) || !lookupEnv("DEAPI_API_KEY")) throw e;
+      console.warn("fal.ai credit exhausted for Veo; this clip uses the deAPI backup:", e?.message);
+      const anchor = frame || await loadDeapiAnchorFrame(refs[0]?.url);
+      const j = anchor ? await deapiAnimate(deapiAnimationPrompt, anchor, reso, PART_SECONDS, spec.aspect, spec.videoModel, spec.lastFrame, spec.seed) : await deapiSubmit(deapiAnimationPrompt, reso, PART_SECONDS, spec.aspect, spec.videoModel, spec.seed);
+      job = { statusUrl: `deapi:${j.requestId}`, responseUrl: "deapi" };
+    }
+  }
+  if (!job && shouldAttemptKlingMultiShot(provider, !!lookupEnv("FAL_KEY"), spec.multiPrompt?.length || 0)) {
     const refs = (spec.referenceImages || []).filter((x) => /^https:\/\//i.test(x.url)).slice(0, 10);
     const imageGuide = refs.map((x, i) => `@Image${i + 1} is ${x.name}. Use it as the exact supplied identity, location, product or visual design reference; do not substitute or redesign it.`).join(" ");
     const videoGuide = spec.prevUrl ? "@Video1 is the immediately preceding scene clip. Continue its established action, actors, clothing, props and screen direction without resetting." : "";
@@ -6926,7 +7090,7 @@ async function startPart(row, user, spec) {
         throw e;
       }
     }
-  } else if (requiresKlingMultiShot(provider, spec.multiPrompt?.length || 0)) {
+  } else if (!job && requiresKlingMultiShot(provider, spec.multiPrompt?.length || 0)) {
     throw new HttpError(424, "This scene requires Kling multi-shot rendering. Configure FAL_KEY and select fal or auto; the scene was not downgraded to a single-shot model.", "MULTISHOT_PROVIDER_REQUIRED");
   }
   if (!job && spec.kind === "continue" && (spec.prevUrl || spec.startImageUrl)) {
@@ -6982,7 +7146,7 @@ async function startPart(row, user, spec) {
     } else job = await submitToProvider(deapiPrompt, reso, PART_SECONDS, spec.aspect, deapiMultiPrompt, spec.videoModel, spec.videoProvider, spec.seed, spec.videoQuality || "balanced");
   }
   const id = newId("job");
-  await sql()`INSERT INTO video_jobs (id, user_id, status_url, response_url, seconds, source, render_prompt) VALUES (${id}, ${row.id}, ${job.statusUrl}, ${job.responseUrl}, ${PART_SECONDS}, ${source}, ${spec.prompt})`;
+  await sql()`INSERT INTO video_jobs (id, user_id, status_url, response_url, seconds, source, render_prompt) VALUES (${id}, ${row.id}, ${job.statusUrl}, ${job.responseUrl}, ${renderedSeconds}, ${source}, ${spec.prompt})`;
   return { jobId: id };
 }
 async function stageRender(row, user, ep) {
@@ -7285,7 +7449,23 @@ async function stageRender(row, user, ep) {
         previousUrl || startImageUrl ? `${scene.parts[k].prompt} Continue from the supplied reference frame. Preserve the exact visible character identities, faces, hair, wardrobe, carried props and screen direction. The intended current scene location is ${currentLocation || "the location described in this scene"}. If it differs from the reference frame, make a clear motivated transition into this current location and replace the old background; do not carry the previous set into the new scene. Keep only the named people required by this scene.` : scene.parts[k].prompt,
         buildCanonicalPropLock(ep.storyboard_json?.keyProps)
       ].filter(Boolean).join("\n\n");
-      const { jobId } = await startPart(row, user, { prompt: continuityPrompt, aspect, kind: previousUrl || startImageUrl ? "continue" : "text", prevUrl: previousUrl, startImageUrl, referenceImages: selected, multiPrompt: commercialMultiPrompt || scene.parts[k].multiPrompt, commercial: isCommercial, videoModel: str(ep.brief?.videoModel, 120) || void 0, videoProvider: str(ep.brief?.videoProvider, 20) || void 0, videoQuality: str(ep.brief?.videoQuality, 20) === "quality" ? "quality" : "balanced", lastFrame: userEndingFrame, seed: p.tries > 0 ? Math.floor(Math.random() * 2e9) : void 0 });
+      const { jobId } = await startPart(row, user, {
+        prompt: continuityPrompt,
+        aspect,
+        kind: previousUrl || startImageUrl ? "continue" : "text",
+        prevUrl: previousUrl,
+        startImageUrl,
+        referenceImages: selected,
+        multiPrompt: commercialMultiPrompt || scene.parts[k].multiPrompt,
+        commercial: isCommercial,
+        videoModel: str(ep.brief?.videoModel, 120) || void 0,
+        videoProvider: str(ep.brief?.videoProvider, 20) || void 0,
+        videoQuality: str(ep.brief?.videoQuality, 20) === "quality" ? "quality" : "balanced",
+        lastFrame: userEndingFrame,
+        seed: p.tries > 0 ? Math.floor(Math.random() * 2e9) : void 0,
+        lines: (Array.isArray(scene.lines) ? scene.lines : []).filter((line) => Number(line?.half || 1) === k + 1).map((line) => ({ speaker: str(line?.speaker, 40), text: str(line?.text, 260), emotion: str(line?.emotion, 30) })).filter((line) => line.speaker && line.text),
+        characters: cast.map((c) => ({ name: str(c?.name, 30), gender: str(c?.gender, 10), voice: str(c?.voice, 90) }))
+      });
       p.jobId = jobId;
       p.tries += 1;
       p.checkAt = Date.now() + FIRST_CHECK_MS;
@@ -8258,7 +8438,7 @@ async function handler(req, res) {
     const route = routes[cb ? "GET /social/callback" : `${req.method} ${path}`];
     if (!route) throw new HttpError(404, "Not found");
     const isWebhook = path === "/billing/webhook";
-    if (path !== "/health") await ensureSchema();
+    if (path !== "/health" && path !== "/cron/dispatch") await ensureSchema();
     const raw = ["POST", "PUT", "PATCH"].includes(req.method || "") ? await readRaw(req) : Buffer.alloc(0);
     let body = {};
     if (raw.length && !isWebhook) {
