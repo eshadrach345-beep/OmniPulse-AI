@@ -14,8 +14,12 @@ import { Auth, UserDashboardState, emptyDashboard } from './services/authService
 import { api, AUTH_EVENT, ApiError } from './services/api';
 import { NICHES } from './data/niches';
 import { generateAIVideoScript, analyzeNicheTrends } from './services/aiService';
-import { TopNav } from './components/TopNav';
+import { AppShell, TabId } from './components/AppShell';
 import { AccountsBar } from './components/AccountsBar';
+import { AutoEditStudio } from './components/AutoEditStudio';
+import { IdeaLab } from './components/IdeaLab';
+import { TimelineLauncher, LibraryAsset } from './components/TimelineLauncher';
+import { AdMakerStudio } from './components/AdMakerStudio';
 import { DashboardOverview } from './components/DashboardOverview';
 import { VideoStudio } from './components/VideoStudio';
 import { CreatorUploadStudio } from './components/CreatorUploadStudio';
@@ -46,9 +50,13 @@ interface WorkspaceProps {
 
 function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange }: WorkspaceProps) {
   // Navigation
-  const [activeTab, setActiveTab] = useState<
-    'dashboard' | 'accounts' | 'video-studio' | 'creator-studio' | 'series' | 'trends-hashtags' | 'scheduler' | 'ab-testing' | 'analytics' | 'support' | 'owner'
-  >('dashboard');
+  const [activeTab, setActiveTab] = useState<TabId>(() => {
+    // Deep links such as /#auto-edit open straight onto a tool.
+    const fromHash = window.location.hash.replace(/^#\/?/, '') as TabId;
+    return (['auto-edit', 'ideas', 'video-studio', 'series', 'ad-studio', 'creator-studio', 'library', 'trends-hashtags', 'ab-testing', 'scheduler', 'accounts', 'analytics', 'support'] as TabId[]).includes(fromHash) ? fromHash : 'dashboard';
+  });
+  // Footage chosen elsewhere (library, dashboard) that Auto-Edit should open with.
+  const [autoEditAssetId, setAutoEditAssetId] = useState<string | null>(null);
 
   // Set when the dashboard asks the Series tab to open one project on its next part.
   const [seriesFocus, setSeriesFocus] = useState<string | null>(null);
@@ -60,7 +68,7 @@ function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange
   const [isSystemOpen, setIsSystemOpen] = useState(false);
   const [createRequest, setCreateRequest] = useState<{ open: boolean; prompt: string }>({ open: false, prompt: '' });
   const [adMakerRequest, setAdMakerRequest] = useState(false);
-  const requestCreateAd = () => { setActiveTab('video-studio'); setAdMakerRequest(true); };
+  const requestCreateAd = () => { setActiveTab('ad-studio'); };
   const requestCreateVideo = (prompt = '') => { setActiveTab('video-studio'); setCreateRequest({ open: true, prompt }); };
 
   // Every navigation lands exactly on the section that was clicked (below the sticky nav), never part-way down the page.
@@ -70,7 +78,7 @@ function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange
     if (firstNav.current) { firstNav.current = false; return; }
     const go = () => {
       const el = contentRef.current;
-      if (el) window.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - 72), behavior: 'auto' });
+      if (el) window.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - 92), behavior: 'auto' });
       else window.scrollTo({ top: 0 });
     };
     go();
@@ -253,7 +261,7 @@ function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange
   const updatePost = (id: string, patch: Partial<ScheduledPost>) =>
     setPosts(prev => prev.map(p => (p.id === id ? { ...p, ...patch } : p)));
 
-  const dispatchPost = async (post: ScheduledPost, mode: 'now' | 'queue' | 'scheduled') => {
+  const dispatchPost = async (post: ScheduledPost, mode: 'now' | 'queue' | 'scheduled', videoUrlOverride?: string) => {
     const platforms = accounts.filter(a => a.connected && post.platforms.includes(a.id)).map(a => a.id);
     if (!platforms.length) {
       updatePost(post.id, { status: 'draft' });
@@ -261,7 +269,8 @@ function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange
       return;
     }
     const video = post.videoRefId ? videos.find(v => v.id === post.videoRefId) : undefined;
-    const videoUrl = video?.videoUrl && /^https:\/\//.test(video.videoUrl) ? video.videoUrl : undefined;
+    const candidateUrl = videoUrlOverride || video?.videoUrl;
+    const videoUrl = candidateUrl && /^https:\/\//.test(candidateUrl) ? candidateUrl : undefined;
     const when = new Date(post.scheduledTime).getTime();
     const effectiveMode = mode === 'scheduled' && !(when > Date.now() + 60_000) ? 'now' : mode === 'queue' ? 'now' : mode;
     setIsPublishingPostId(post.id);
@@ -328,7 +337,7 @@ function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange
       autoPeakOptimized: false,
     };
     setPosts((prev) => [post, ...prev]);
-    await dispatchPost(post, 'now');
+    await dispatchPost(post, 'now', video.videoUrl);
   };
 
   const handleScheduleVideoDirect = (video: GeneratedVideo) => {
@@ -535,53 +544,58 @@ function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange
     }
   };
 
-  return (
-    <div className="min-h-full flex flex-col bg-slate-950 text-slate-100">
-      {/* Top Bar Navigation with Auth & Plan Triggers */}
-      <TopNav
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        onOpenCreateVideo={() => requestCreateVideo()}
-        onOpenAdMaker={requestCreateAd}
-        onOpenSchedulePost={() => setActiveTab('scheduler')}
-        autoPilotActive={autoPilotActive}
-        toggleAutoPilot={() => setIsAutoPilotModalOpen(true)}
-        currentUser={currentUser}
-        onLogout={onLogout}
-        onOpenSettings={() => setIsSettingsOpen(true)}
-        onOpenSystemCheck={() => setIsSystemOpen(true)}
-        onOpenPricing={() => setIsPricingOpen(true)}
-      />
+  const openEditorFor = (asset: LibraryAsset) => {
+    const sceneId = `creator-scene-${asset.id}`;
+    setCreatorEditVideo({
+      id: `creator-project-${asset.id}`,
+      title: asset.name,
+      userPrompt: 'Creator-uploaded footage',
+      videoType: 'real_video',
+      aspectRatio: '16:9',
+      targetPlatforms: [],
+      nicheId: 'creator-upload',
+      estimatedDuration: 30,
+      scenes: [{
+        id: sceneId, sceneNumber: 1, duration: 30, visualCue: 'Original creator footage', narration: '', onScreenText: '', soundEffectCue: '', motionStyle: 'Dynamic Zoom', bgGradient: '',
+        mediaLayers: [{
+          id: `main-${asset.id}`, assetId: asset.id, name: asset.name, contentType: asset.contentType,
+          kind: asset.contentType.startsWith('image/') ? 'image' : 'video', track: 'main', startAt: 0, sourceIn: 0, duration: 30, volume: 1, opacity: 1, scale: 100, x: 50, y: 50,
+        }],
+      }],
+      voiceoverStyle: 'Original audio', backgroundMusicTrack: '', thumbnailUrl: '', createdAt: new Date().toISOString(), status: 'ready',
+    });
+    setActiveTab('creator-studio');
+  };
+  const openAutoEditFor = (assetId: string) => { setAutoEditAssetId(assetId); setActiveTab('auto-edit'); };
 
-      {/* Main Workspace Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 pb-28 xl:pb-10 space-y-6">
+  return (
+    <>
+    <AppShell
+      activeTab={activeTab}
+      onNavigate={setActiveTab}
+      currentUser={currentUser}
+      usage={usage}
+      autoPilotActive={autoPilotActive}
+      onOpenAutoPilot={() => setIsAutoPilotModalOpen(true)}
+      onCreateVideo={() => requestCreateVideo()}
+      onOpenSettings={() => setIsSettingsOpen(true)}
+      onOpenSystemCheck={() => setIsSystemOpen(true)}
+      onOpenPricing={() => setIsPricingOpen(true)}
+      onLogout={onLogout}
+    >
+      <div className="space-y-6">
         {dashboardSaveState === 'saving' && <p role="status" aria-live="polite" className="text-[11px] text-slate-500">Saving your workspace changes…</p>}
         {dashboardSaveState === 'error' && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-950/25 px-3 py-2 text-xs text-rose-200"><span>Workspace save failed: {dashboardSaveError}</span><button type="button" onClick={() => setDashboardSaveRetry((value) => value + 1)} className="rounded-lg bg-rose-900/60 px-3 py-1.5 font-semibold hover:bg-rose-900">Retry save</button></div>}
-        {/* Connected Social Accounts Bar with OAuth Login Trigger */}
-        {activeTab === 'dashboard' && (
-          <AccountsBar
-            compact
-            accounts={accounts}
-            onToggleConnect={handleToggleAccountConnect}
-            onUpdateAccount={handleUpdateAccount}
-            onRequestConnect={handleRequestOAuth}
-          />
-        )}
 
         <div ref={contentRef} className="space-y-6">
 
-        {/* Dedicated social connection workspace */}
         {activeTab === 'accounts' && (
-          <section className="space-y-3" aria-labelledby="accounts-heading">
-            <div className="flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-950/60 px-4 py-3">
-              <div><p className="text-[10px] font-extrabold uppercase tracking-[.2em] text-cyan-300">Publishing hub</p><h1 id="accounts-heading" className="mt-1 text-lg font-bold text-white">Social accounts</h1><p className="mt-1 text-xs text-slate-400">Connect channels once and use them across your workspace.</p></div>
-              <span className="text-[10px] text-slate-500">Secure OAuth · No passwords stored</span>
-            </div>
+          <section className="space-y-4" aria-labelledby="accounts-heading">
+            <PageIntro eyebrow="Publish · Channels" title="Your channels" accent="connected once, used everywhere." text="Sign in on each network's own page. OmniPulse never sees your passwords, and you can disconnect any time." />
             <AccountsBar compact accounts={accounts} onToggleConnect={handleToggleAccountConnect} onUpdateAccount={handleUpdateAccount} onRequestConnect={handleRequestOAuth} />
           </section>
         )}
 
-        {/* Dynamic Tab Views */}
         {activeTab === 'dashboard' && (
           <DashboardOverview
             accounts={accounts}
@@ -594,6 +608,8 @@ function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange
             onConnect={handleRequestOAuth}
             onOpenAutoPilot={() => setIsAutoPilotModalOpen(true)}
             onNavigate={(tab) => setActiveTab(tab)}
+            onAutoEdit={openAutoEditFor}
+            userName={currentUser.name}
             onContinueSeries={(id) => { setSeriesFocus(id); setActiveTab('series'); }}
             onSelectVideoForStudio={(id) => {
               setSelectedVideoId(id);
@@ -618,71 +634,64 @@ function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange
             onRequestConnect={handleRequestOAuth}
             initialCreateRequested={createRequest.open}
             initialAdMakerRequested={adMakerRequest}
+            onOpenAdStudio={() => setActiveTab('ad-studio')}
             onResetAdMakerRequest={() => setAdMakerRequest(false)}
             prefillPrompt={createRequest.prompt}
             onResetCreateRequested={() => setCreateRequest({ open: false, prompt: '' })}
           />
         )}
 
+        {activeTab === 'ad-studio' && (
+          <AdMakerStudio inline nicheName={activeNiche.name} onClose={() => setActiveTab('video-studio')} onSaveNewVideo={(v) => { handleSaveNewVideo(v); setSelectedVideoId(v.id); setActiveTab('video-studio'); }} />
+        )}
+
+        {activeTab === 'auto-edit' && (
+          <AutoEditStudio
+            initialAssetId={autoEditAssetId}
+            onConsumeInitialAsset={() => setAutoEditAssetId(null)}
+            accounts={accounts}
+            onRequestConnect={() => setActiveTab('accounts')}
+            onOpenInTimeline={openEditorFor}
+            onPublish={async (video, caption, platforms) => { setVideos((prev) => [video, ...prev.filter((v) => v.id !== video.id)]); await handlePublishVideoDirect(video, caption, platforms); }}
+            onNotify={showToast}
+          />
+        )}
+
+        {activeTab === 'library' && (
+          <div className="space-y-4">
+            <PageIntro eyebrow="Edit · Media Library" title="Your footage," accent="private and ready to edit." text="Upload raw clips, voice notes, music and images. Send any video straight to Auto-Edit or open it in the Timeline Editor." />
+            <CreatorUploadStudio onEditMedia={openEditorFor} onAutoEdit={(asset) => openAutoEditFor(asset.id)} />
+          </div>
+        )}
+
         {activeTab === 'creator-studio' && (
           <div className="space-y-5">
-            {!creatorEditVideo && <CreatorUploadStudio onEditMedia={(asset) => {
-              const sceneId = `creator-scene-${asset.id}`;
-              setCreatorEditVideo({
-                id: `creator-project-${asset.id}`,
-                title: asset.name,
-                userPrompt: 'Creator-uploaded footage',
-                videoType: 'real_video',
-                aspectRatio: '16:9',
-                targetPlatforms: [],
-                nicheId: 'creator-upload',
-                estimatedDuration: 30,
-                scenes: [{
-                  id: sceneId,
-                  sceneNumber: 1,
-                  duration: 30,
-                  visualCue: 'Original creator footage',
-                  narration: '',
-                  onScreenText: '',
-                  soundEffectCue: '',
-                  motionStyle: 'Dynamic Zoom',
-                  bgGradient: '',
-                  mediaLayers: [{
-                    id: `main-${asset.id}`,
-                    assetId: asset.id,
-                    name: asset.name,
-                    contentType: asset.contentType,
-                    kind: asset.contentType.startsWith('image/') ? 'image' : 'video',
-                    track: 'main',
-                    startAt: 0,
-                    sourceIn: 0,
-                    duration: 30,
-                    volume: 1,
-                    opacity: 1,
-                    scale: 100,
-                    x: 50,
-                    y: 50,
-                  }],
-                }],
-                voiceoverStyle: 'Original audio',
-                backgroundMusicTrack: '',
-                thumbnailUrl: '',
-                createdAt: new Date().toISOString(),
-                status: 'ready',
-              });
-              window.setTimeout(() => document.getElementById('creator-edit-workspace')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
-            }} />}
+            {!creatorEditVideo && <TimelineLauncher onOpen={openEditorFor} onGoToLibrary={() => setActiveTab('library')} onAutoEdit={(asset) => openAutoEditFor(asset.id)} />}
             {creatorEditVideo && (
               <div id="creator-edit-workspace" className="scroll-mt-24 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div><h2 className="text-lg font-bold text-white">Edit uploaded footage</h2><p className="text-xs text-slate-400">Add supporting clips, images and audio; transcribe speech; ask the AI Director to place your own media; then render an MP4.</p></div>
-                  <button type="button" onClick={() => setCreatorEditVideo(null)} className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:text-white">Close editor</button>
+                  <div><p className="ui-eyebrow">Timeline Editor</p><h2 className="mt-1 text-lg font-semibold text-white">{creatorEditVideo.title}</h2><p className="text-xs text-slate-400">Add supporting clips, images and audio, transcribe speech, let the AI Director place your own media, then render an MP4.</p></div>
+                  <button type="button" onClick={() => setCreatorEditVideo(null)} className="ui-btn ui-btn-secondary ui-btn-sm">Close project</button>
                 </div>
                 <VideoEditor key={creatorEditVideo.id} video={creatorEditVideo} onSave={setCreatorEditVideo} />
-                <p className="text-[10px] leading-relaxed text-slate-500">New uploaded-video projects start with a 30-second edit segment. Adjust the scene duration and source in-point to match your footage before rendering. The editor uses only media in your private library.</p>
+                <p className="text-[11px] leading-relaxed text-slate-500">New projects start with a 30-second segment. Adjust the scene duration and source in-point to match your footage before rendering. The editor only uses media from your private library.</p>
               </div>
             )}
           </div>
+        )}
+
+        {activeTab === 'ideas' && (
+          <IdeaLab
+            nicheName={activeNiche.name}
+            onMakeVideo={(prompt) => requestCreateVideo(prompt)}
+            onDraftPost={(title, caption, hashtags) => {
+              const post: ScheduledPost = { id: `post-idea-${Date.now()}`, title, caption, hashtags, platforms: accounts.filter((a) => a.connected).map((a) => a.id), mediaType: 'video', scheduledTime: new Date(Date.now() + 24 * 3600_000).toISOString(), status: 'draft', autoPeakOptimized: true };
+              setPosts((prev) => [post, ...prev]);
+              showToast('Saved as a draft in the Scheduler.');
+            }}
+            onOpenTrends={() => setActiveTab('trends-hashtags')}
+            onAutoEdit={() => setActiveTab('auto-edit')}
+          />
         )}
 
         {activeTab === 'series' && (
@@ -743,7 +752,8 @@ function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange
         {activeTab === 'support' && <SupportCenter />}
         {activeTab === 'owner' && currentUser.isOwner && <OwnerConsole />}
         </div>
-      </main>
+      </div>
+    </AppShell>
 
       {isSystemOpen && <SystemCheck onClose={() => setIsSystemOpen(false)} />}
 
@@ -788,14 +798,23 @@ function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange
 
       {/* Floating Toast Notification */}
       {toastMessage && (
-        <div role="status" aria-live="polite" className="fixed bottom-24 lg:bottom-6 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-50 bg-slate-900 border border-indigo-400/60 text-white px-4 py-3 rounded-xl shadow-2xl flex items-start gap-2.5 text-sm font-medium animate-toast-in">
+        <div role="status" aria-live="polite" className="fixed bottom-24 lg:bottom-6 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-[80] bg-[#17171c] border border-white/12 text-white px-4 py-3 rounded-2xl shadow-2xl shadow-black/60 flex items-start gap-2.5 text-sm font-medium animate-toast-in">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
           <span>{toastMessage}</span>
         </div>
       )}
-    </div>
+    </>
   );
 }
+
+/** Shared page heading for pages composed in the shell. */
+const PageIntro: React.FC<{ eyebrow: string; title: string; accent: string; text: string }> = ({ eyebrow, title, accent, text }) => (
+  <div className="max-w-3xl">
+    <p className="ui-eyebrow">{eyebrow}</p>
+    <h1 className="mt-2 text-[28px] sm:text-[34px] font-semibold leading-[1.08] text-white">{title} <span className="ui-serif ui-grad-text">{accent}</span></h1>
+    <p className="mt-2 text-sm leading-relaxed text-slate-400">{text}</p>
+  </div>
+);
 
 /**
  * App shell: session bootstrap → sign in → subscription paywall → workspace.

@@ -89,6 +89,8 @@ interface VideoStudioProps {
   secondsLeft?: number | null;
   initialCreateRequested?: boolean;
   initialAdMakerRequested?: boolean;
+  /** When set, ad buttons open the dedicated Ad Studio page instead of a modal copy of it. */
+  onOpenAdStudio?: () => void;
   onResetAdMakerRequest?: () => void;
   prefillPrompt?: string;
   onResetCreateRequested?: () => void;
@@ -125,6 +127,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   secondsLeft,
   initialCreateRequested,
   initialAdMakerRequested,
+  onOpenAdStudio,
   onResetAdMakerRequest,
   prefillPrompt,
   onResetCreateRequested,
@@ -605,7 +608,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
           </button>
 
           <button
-            onClick={() => setIsAdMakerOpen(true)}
+            onClick={() => (onOpenAdStudio ? onOpenAdStudio() : setIsAdMakerOpen(true))}
             className="flex items-center gap-2 px-3 py-2 bg-fuchsia-950 hover:bg-fuchsia-900 text-fuchsia-100 border border-fuchsia-700/70 rounded-lg text-xs font-semibold transition-all"
           >
             <ImagePlus className="w-4 h-4" />
@@ -628,7 +631,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
           <p className="text-sm text-slate-400 max-w-md mx-auto">Describe a story. OmniPulse writes the script with characters and dialogue, tells you how long it will be, then renders each scene and plays it with every character's voice.</p>
           <div className="flex flex-wrap items-center justify-center gap-2">
             <button onClick={() => setIsCreating(true)} className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-sm font-semibold"><Wand2 className="w-4 h-4" /> Direct a new film</button>
-            <button onClick={() => setIsAdMakerOpen(true)} className="inline-flex items-center gap-2 px-4 py-2 bg-fuchsia-700 hover:bg-fuchsia-600 text-white rounded-lg text-sm font-semibold"><ImagePlus className="w-4 h-4" /> Create a brand ad</button>
+            <button onClick={() => (onOpenAdStudio ? onOpenAdStudio() : setIsAdMakerOpen(true))} className="inline-flex items-center gap-2 px-4 py-2 bg-fuchsia-700 hover:bg-fuchsia-600 text-white rounded-lg text-sm font-semibold"><ImagePlus className="w-4 h-4" /> Create a brand ad</button>
           </div>
         </div>
       ) : (

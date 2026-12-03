@@ -31,5 +31,5 @@ Open the deployment → Build Logs and read the first red `npm error` lines. `.n
 
 ## Checking that the right version is live
 - `https://YOUR-DOMAIN/api/health` must return `{"ok":true}`. If it does not, the backend is not deployed.
-- Logged out, the home page must show "Create, schedule and test social videos in minutes". If you see a dashboard with a demo user, an older deployment is being served (check Vercel → Settings → Domains → which deployment the domain points to).
+- Logged out, the home page must show "Shoot it raw. Post it finished." If you see a dashboard with a demo user, an older deployment is being served (check Vercel → Settings → Domains → which deployment the domain points to).
 - Sign in with your owner access code, then open the account menu → **Account settings → System check** to test the database, Gemini, ElevenLabs, fal.ai, Resend, Flutterwave and social-network connections one by one.
