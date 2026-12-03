@@ -79,7 +79,7 @@ export const CreatorUploadStudio: React.FC<Props> = ({ onEditMedia, onAutoEdit }
       >
         <div className="flex flex-col items-start gap-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-4">
-            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl border border-white/10 bg-white/[.04]"><CloudUpload className="h-6 w-6 text-violet-200" /></span>
+            <span className="grid grid-cols-1 h-12 w-12 shrink-0 place-items-center rounded-2xl border border-white/10 bg-white/[.04]"><CloudUpload className="h-6 w-6 text-violet-200" /></span>
             <div>
               <p className="text-base font-semibold text-white">Drop files here, or choose from your device</p>
               <p className="mt-1 text-sm text-slate-400">Video, voice, music and images upload straight to your private storage.</p>
@@ -117,9 +117,9 @@ export const CreatorUploadStudio: React.FC<Props> = ({ onEditMedia, onAutoEdit }
       </div>
 
       {loading ? (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{[0, 1, 2].map((i) => <div key={i} className="h-[86px] animate-pulse rounded-2xl bg-white/[.03]" />)}</div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{[0, 1, 2].map((i) => <div key={i} className="h-[86px] animate-pulse rounded-2xl bg-white/[.03]" />)}</div>
       ) : shown.length ? (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {shown.map((asset) => {
             const video = asset.contentType.startsWith('video/');
             const audio = asset.contentType.startsWith('audio/');

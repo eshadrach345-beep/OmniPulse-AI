@@ -98,6 +98,16 @@ try {
   assert.match(fc, /concat=n=\d+:v=1:a=1/);
   assert.match(fc, /atrim=end_sample=\d+\[aout\]/);
   assert.throws(() => AE.buildPartCommand(roundTrip, 0, 'x', { ass: "/tmp/a'b.ass", fontsDir: '/f', output: '/o.mov' }), /UNSAFE_PATH/);
+  // Preview sample: small, browser-playable MP4 of one window of the edit.
+  const small540 = AE.scalePlan({ ...roundTrip, width: 1080, height: 1920 }, 540);
+  assert.deepEqual([small540.width, small540.height], [540, 960]);
+  assert.equal(AE.scalePlan({ ...roundTrip, width: 480, height: 480 }, 540).width, 480, 'never upscales');
+  const win = AE.withSinglePart(roundTrip, 15, 15 + 240);
+  assert.deepEqual(win.parts, [{ f0: 15, f1: Math.min(roundTrip.frames, 255) }]);
+  assert.deepEqual(AE.withSinglePart(roundTrip, roundTrip.frames + 50, roundTrip.frames + 90).parts.length, 1, 'clamped inside the edit');
+  const pv = AE.buildPartCommand(win, 0, 'https://blob.example/video.mp4?sig=1', { ass: '/tmp/x/p.ass', fontsDir: '/f', output: '/tmp/x/p.mp4' }, { preview: true });
+  assert.ok(pv.args.includes('libx264') && pv.args.includes('aac') && pv.args.includes('+faststart'), 'preview is H.264/AAC MP4');
+  assert.ok(!pv.args.includes('pcm_s16le'), 'preview has no PCM audio');
 
   // ---- probe parsing
   const probeText = `Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'in.mov':\n  Duration: 00:01:02.50, start: 0.000000, bitrate: 9000 kb/s\n  Stream #0:0[0x1](und): Video: hevc (Main) (hvc1 / 0x31637668), yuv420p(tv, bt709), 3840x2160, 8000 kb/s, 29.97 fps, 29.97 tbr, 600 tbn (default)\n    Side data:\n      displaymatrix: rotation of -90.00 degrees\n  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp, 128 kb/s (default)`;
@@ -150,6 +160,11 @@ try {
     const hdrOut = await AE.renderPart(hdrPlan, 0, hdrSrc, work, path.resolve('server/assets/fonts'), 60000);
     const hdrRendered = await AE.probeMedia(hdrOut.file);
     assert.ok(Math.abs(hdrRendered.duration - hdrOut.frames / 30) < 0.08 && !hdrRendered.hdr, 'HDR footage renders to SDR with the planned length');
+    // Preview sample renders as a playable MP4.
+    const sample = await AE.renderPart(AE.withSinglePart(AE.scalePlan(tiny, 160), 0, 60), 0, src, work, path.resolve('server/assets/fonts'), 60000, { preview: true });
+    assert.match(sample.file, /\.mp4$/);
+    const sampleInfo = await AE.probeMedia(sample.file);
+    assert.ok(sampleInfo.hasAudio && sampleInfo.videoCodec === 'h264' && Math.abs(sampleInfo.duration - 2) < 0.1, 'preview sample is a 2 s H.264 clip');
   } finally {
     await fs.rm(work, { recursive: true, force: true });
   }

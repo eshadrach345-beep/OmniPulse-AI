@@ -731,7 +731,7 @@ const SFX: Record<'whoosh' | 'pop' | 'riser' | 'boom', (d: number) => string> = 
 export interface PartGraph { args: string[]; assFile: string; ass: string }
 
 /** Full FFmpeg command line for one part. `source` is a URL or path; files are written by the caller. */
-export function buildPartCommand(plan: AePlan, partIndex: number, source: string, paths: { ass: string; fontsDir: string; output: string }): PartGraph {
+export function buildPartCommand(plan: AePlan, partIndex: number, source: string, paths: { ass: string; fontsDir: string; output: string }, opts: { preview?: boolean } = {}): PartGraph {
   const part = plan.parts[partIndex];
   if (!part) throw new Error('PART_OUT_OF_RANGE');
   const W = plan.width, H = plan.height;
@@ -804,6 +804,13 @@ export function buildPartCommand(plan: AePlan, partIndex: number, source: string
   if (mix.length > 1) fc.push(`${mix.join('')}amix=inputs=${mix.length}:duration=first:normalize=0:dropout_transition=0,alimiter=limit=0.9:level=false,apad=whole_len=${samples},atrim=end_sample=${samples}[aout]`);
   else fc.push(`[voice]apad=whole_len=${samples},atrim=end_sample=${samples}[aout]`);
 
+  if (opts.preview) {
+    // Browser-playable proxy (H.264 + AAC MP4) of the real edit, encoded fast at a smaller size.
+    args.push('-filter_complex', fc.join(';'), '-map', '[vout]', '-map', '[aout]', '-frames:v', String(frames),
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '26', '-pix_fmt', 'yuv420p', '-r', String(AE_FPS),
+      '-c:a', 'aac', '-b:a', '128k', '-ar', String(AE_SAMPLE_RATE), '-ac', '2', '-movflags', '+faststart', '-f', 'mp4', paths.output);
+    return { args, assFile: paths.ass, ass: buildAss(plan, part) };
+  }
   args.push('-filter_complex', fc.join(';'), '-map', '[vout]', '-map', '[aout]',
     '-frames:v', String(frames),
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-maxrate', '6M', '-bufsize', '12M', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', String(AE_FPS),
@@ -843,7 +850,7 @@ Return ONLY JSON with this shape:
 {"message":"the single core message the video passes, one sentence","summary":"2 sentences","audience":"who this is for","tone":"one of: educational, story, motivational, comedy, review, tutorial, vlog, promo, news, opinion",
 "hookTitle":"on-screen hook for the first 3 seconds, max 6 words, curiosity-driven, no emojis, no hashtags",
 "titleOptions":["3 platform titles, max 70 chars each"],
-"keyPoints":[{"line":5,"phrase":"exact words","label":"on-screen callout, max 5 words"}],
+"keyPoints":[{"line":5,"phrase":"exact words","label":"punchy on-screen callout, 2-4 words, e.g. 'Step 1: Hydrate' or '3x faster'"}],
 "emphasis":[{"line":3,"phrase":"one or two exact words worth punching in on"}],
 "suspense":{"startLine":8,"startPhrase":"exact words where tension starts","revealLine":10,"revealPhrase":"exact words of the payoff","teaser":"max 3 words like WAIT FOR IT"} or null,
 "retakes":[{"fromLine":4,"fromPhrase":"exact words","toLine":4,"toPhrase":"exact words","reason":"why this is a flubbed take that is repeated better later"}],
@@ -851,7 +858,7 @@ Return ONLY JSON with this shape:
 "broll":[{"line":6,"phrase":"exact words","idea":"cutaway shot idea"}],
 "publish":{"caption":"post caption, 1-3 sentences","hashtags":["5-8 tags without #"],"description":"YouTube-style description, 2-4 sentences","thumbnailText":"max 4 words","blogTitle":"title for a blog post based on this video","blogOutline":["4-6 section headings"]},
 "critique":{"hook":1-10,"clarity":1-10,"pacing":1-10,"notes":["2-4 specific, actionable notes for the creator's next take"]}}
-Rules: keyPoints max 5 and only for genuinely distinct points; emphasis max 10 (numbers, strong claims, punchlines); suspense only if the video truly builds to a payoff (start 2-6 seconds before the reveal), otherwise null; retakes only when a sentence is clearly restarted or repeated because of a mistake, and only remove the worse earlier attempt; never remove more than a few lines in total.
+Rules: keyPoints max 5 and only for genuinely distinct points; a callout label must say the point itself in the fewest words (lead with the number or verb, no filler like "the importance of", never a copied sentence, never repeat the spoken caption); emphasis max 10 (numbers, strong claims, punchlines); suspense only if the video truly builds to a payoff (start 2-6 seconds before the reveal), otherwise null; retakes only when a sentence is clearly restarted or repeated because of a mistake, and only remove the worse earlier attempt; never remove more than a few lines in total.
 
 Transcript:
 ${body}`;
@@ -1077,4 +1084,20 @@ Video title: ${JSON.stringify(context.title || '')}. Core message: ${JSON.string
 Return ONLY JSON: ${shapes[kind] || shapes.blog}
 Transcript:
 ${transcript}`;
+}
+
+/** Same plan drawn at a smaller size (short side ≤ maxShort), for quick previews. */
+export function scalePlan(plan: AePlan, maxShort = 540): AePlan {
+  const short = Math.min(plan.width, plan.height);
+  if (short <= maxShort) return plan;
+  const k = maxShort / short;
+  const even = (v: number) => Math.max(2, Math.round((v * k) / 2) * 2);
+  return { ...plan, width: even(plan.width), height: even(plan.height) };
+}
+
+/** A single-part plan covering [f0, f1) of the edit; the rest of the plan (overlays, totals) is unchanged. */
+export function withSinglePart(plan: AePlan, f0: number, f1: number): AePlan {
+  const a = Math.max(0, Math.min(plan.frames - 1, Math.round(f0)));
+  const b = Math.max(a + 1, Math.min(plan.frames, Math.round(f1)));
+  return { ...plan, parts: [{ f0: a, f1: b }] };
 }

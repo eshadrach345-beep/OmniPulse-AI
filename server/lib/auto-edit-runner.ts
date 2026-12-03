@@ -113,17 +113,18 @@ export async function analyzeMedia(source: string, probe: AeProbe, workDir: stri
   return { speechFile: hasSpeech ? speechFile : null, silences: parseSilences(stderr), loudnessI: parseLoudness(stderr), color: parseSignalStats(stats) };
 }
 
-export async function renderPart(plan: AePlan, partIndex: number, source: string, workDir: string, fontsDir: string, timeoutMs: number): Promise<{ file: string; frames: number }> {
+export async function renderPart(plan: AePlan, partIndex: number, source: string, workDir: string, fontsDir: string, timeoutMs: number, opts: { preview?: boolean } = {}): Promise<{ file: string; frames: number }> {
   const path = await import('node:path');
   const fs = await import('node:fs/promises');
+  const ext = opts.preview ? 'mp4' : 'mov';
   const ass = path.join(workDir, `part-${partIndex}.ass`);
-  const output = path.join(workDir, `part-${partIndex}.tmp.mov`);
-  const cmd = buildPartCommand(plan, partIndex, source, { ass, fontsDir, output });
+  const output = path.join(workDir, `part-${partIndex}.tmp.${ext}`);
+  const cmd = buildPartCommand(plan, partIndex, source, { ass, fontsDir, output }, opts);
   await fs.writeFile(ass, cmd.ass, 'utf8');
   const { code, stderr, timedOut } = await runFfmpeg(cmd.args, timeoutMs);
   if (timedOut) throw new Error('PART_TIMEOUT');
   if (code !== 0) throw new Error(`PART_FAILED: ${stderr.slice(-900)}`);
-  const final = path.join(workDir, `part-${partIndex}.mov`);
+  const final = path.join(workDir, `part-${partIndex}.${ext}`);
   await fs.rename(output, final);
   const part = plan.parts[partIndex];
   return { file: final, frames: part.f1 - part.f0 };

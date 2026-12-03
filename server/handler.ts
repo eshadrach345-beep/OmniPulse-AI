@@ -13,9 +13,11 @@ import { validateTrendRadarOutput } from './lib/trend-radar-validation.js';
 import { assembleParts, toNativeMultiShotPrompt, toDeapiShotPrompt, addDeapiCastNotes, buildCommercialShotPrompts } from './lib/assemble.js';
 import { refineScene, shownInstruction, proseToUnits, thoughtToVisual, type SpokenLine } from './lib/screenplay.js';
 import { renderComposition } from './lib/compositor.js';
-import { planAutoEdit, partSecondsFor, sanitizeDirection, sanitizeStoredDirection, sanitizeSettings, sanitizeWords, sanitizeSpans, sanitizeProbe, sanitizePlan, sanitizeColorStats, directorPrompt, fallbackDirection, repurposePrompt } from './lib/auto-edit.js';
+import { planAutoEdit, partSecondsFor, scalePlan, withSinglePart, sanitizeDirection, sanitizeStoredDirection, sanitizeSettings, sanitizeWords, sanitizeSpans, sanitizeProbe, sanitizePlan, sanitizeColorStats, directorPrompt, fallbackDirection, repurposePrompt } from './lib/auto-edit.js';
 import { probeMedia, analyzeMedia, renderPart, concatParts } from './lib/auto-edit-runner.js';
 import { ideaPrompt, sanitizeIdeas, type IdeaSource } from './lib/idea-lab.js';
+import { createDraft, mergeAnalysis, saveState, getJob, startRender, claimUnit, completePart, failPart, finishJob, failJob, cancelJob, orderedParts, progress, listJobs, stalledJobs, type JobRow } from './lib/auto-edit-jobs.js';
+import { waitUntil } from '@vercel/functions';
 import { buildSceneKeyframePrompt, buildCanonicalPropLock, chooseSceneKeyframeReference, resolveSceneOpeningFrameUrl } from './lib/scene-keyframe.js';
 import { mergeClips, lastFrameJpeg, sampleVideoFrames, sampleVideoFileFrames } from './lib/merge.js';
 import { parseVideoProvider, shouldAttemptKlingMultiShot, shouldFallbackToDeapi, requiresKlingMultiShot, isVeoProvider } from './lib/video-provider-policy.js';
@@ -1995,6 +1997,8 @@ const cronDispatch: Handler = async ({ req, res, query }) => {
     await sql()`UPDATE scheduled_posts SET status=${ok.length ? 'done' : 'failed'}, results=${JSON.stringify(results)}::jsonb WHERE id=${j.id}`;
     if (ok.length) mail.published(u.email, u.name, j.title, ok.map((r) => r.name)).catch((e) => console.error(e));
   }
+  // Safety net for Auto-Edit renders whose background workers stopped while nobody had the page open.
+  for (const stalled of await stalledJobs(sql()).catch(() => [] as any[])) await aeKick(aeWorkerBase(req), String(stalled.id), 2);
   // Safety net for series episodes: advance any that no browser has polled for two minutes (for example the tab was closed).
   let episodes = 0;
   const idle = (await sql()`SELECT e.*, p.user_id, p.title AS project_title, p.target_parts, p.auto_continue FROM episodes e JOIN projects p ON p.id = e.project_id
@@ -3783,7 +3787,8 @@ const mediaSignedUrl: Handler = async ({ req, res, query }) => {
 
 const mediaList: Handler = async ({ req, res }) => {
   const { row } = await requireAccess(req);
-  const assets = await sql()`SELECT id, original_name AS "name", content_type AS "contentType", size_bytes AS "size", created_at AS "createdAt"
+  const assets = await sql()`SELECT id, original_name AS "name", content_type AS "contentType", size_bytes AS "size", created_at AS "createdAt",
+      (pathname LIKE 'renders/%') AS "edited"
     FROM media_assets WHERE user_id = ${row.id} ORDER BY created_at DESC LIMIT 100`;
   json(res, 200, { assets });
 };
@@ -3995,13 +4000,17 @@ const autoEditAnalyze: Handler = async ({ req, res, body }) => {
       throw new HttpError(422, 'This video could not be read. Export it as MP4 (H.264 + AAC) and try again.', 'AE_ANALYZE_FAILED');
     }
     const jobId = crypto.randomBytes(12).toString('hex');
+    const partSeconds = partSecondsFor(probe);
+    await createDraft(sql(), { id: jobId, userId: row.id, assetId: asset.id, sourceName: String(asset.original_name || 'Video'),
+      analysis: { probe, silences: analysis.silences.slice(0, 2000), loudnessI: analysis.loudnessI, color: analysis.color, partSeconds, words: [], text: '', language: '' } });
     if (analysis.speechFile) {
       await put(`${aePrefix(row.id, jobId)}speech.mp3`, createReadStream(analysis.speechFile), { access: 'private', token: process.env.BLOB_READ_WRITE_TOKEN, contentType: 'audio/mpeg', addRandomSuffix: false, allowOverwrite: true });
     }
     json(res, 200, {
       jobId, assetId: asset.id, name: String(asset.original_name || 'Video'), probe,
       silences: analysis.silences.slice(0, 2000), loudnessI: analysis.loudnessI, color: analysis.color,
-      speech: !!analysis.speechFile, transcriptionAvailable: !!process.env.GROQ_API_KEY?.trim(), partSeconds: partSecondsFor(probe),
+      speech: !!analysis.speechFile, transcriptionAvailable: !!process.env.GROQ_API_KEY?.trim(), partSeconds,
+      edited: String(asset.pathname || '').startsWith('renders/'),
     });
   } finally {
     await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
@@ -4039,7 +4048,10 @@ const autoEditTranscribe: Handler = async ({ req, res, body }) => {
   const words = (Array.isArray(result?.words) ? result.words : []).slice(0, 6000)
     .map((w: any) => ({ w: str(w?.word, 40), s: Number(w?.start), e: Number(w?.end) }))
     .filter((w: any) => w.w && Number.isFinite(w.s) && Number.isFinite(w.e) && w.e >= w.s);
-  json(res, 200, { words, text: str(result?.text, 60_000), language: str(result?.language, 30), transcribed: words.length > 0 });
+  const text = str(result?.text, 60_000);
+  const spoken = str(result?.language, 30);
+  await mergeAnalysis(sql(), jobId, row.id, { words, text, language: spoken }).catch((e) => console.error('auto-edit save words', e?.message));
+  json(res, 200, { words, text, language: spoken, transcribed: words.length > 0 });
 };
 
 /** Step 3: the AI reads the message and directs the edit; the cut list itself is built deterministically. */
@@ -4067,72 +4079,202 @@ const autoEditPlan: Handler = async ({ req, res, body }) => {
     }
   } else aiNote = words.length ? 'There is very little speech, so the edit focuses on pacing, picture and sound.' : 'No speech was found, so the edit focuses on silences, picture and sound.';
   const plan = planAutoEdit({ jobId, assetId: asset.id, analysis, settings, direction, partSeconds: Number(body.partSeconds) > 0 ? Math.min(12, Math.max(2, Number(body.partSeconds))) : undefined });
+  // Remember the choices so the edit reopens exactly as it was left (no second AI call needed).
+  const title = direction.titleOptions[0] || direction.hookTitle || String(asset.original_name || '').replace(/\.[a-z0-9]{2,5}$/i, '');
+  await saveState(sql(), jobId, row.id, { settings, direction, goal: str(body.goal, 300), platform: str(body.platform, 40), aiNote }, title.slice(0, 120))
+    .catch((e) => console.error('auto-edit save state', e?.message));
   json(res, 200, { plan, aiNote });
 };
 
-/** Step 4: render one part of the finished edit (parts run in parallel from the browser). */
-const autoEditRenderPart: Handler = async ({ req, res, body }) => {
-  const { row } = await requireAccess(req);
-  aeRequireStorage();
-  await rateLimit(`ae-part:${row.id}`, 600, 3600);
-  let plan;
-  try { plan = sanitizePlan(body.plan); } catch { throw new HttpError(400, 'The edit plan is invalid. Re-plan the edit and render again.', 'AE_PLAN_INVALID'); }
-  const index = Math.round(Number(body.index));
-  if (!Number.isInteger(index) || index < 0 || index >= plan.parts.length) throw new HttpError(400, 'That part of the edit does not exist.');
-  const { url } = await aeAsset(row, plan.assetId);
+// ---- Server-side render jobs: keep going when the creator leaves; the open page also helps render.
+const aeWorkerKey = (jobId: string) => crypto.createHmac('sha256', process.env.SESSION_SECRET || process.env.CRON_SECRET || 'omnipulse-local').update('ae-worker:' + jobId).digest('hex');
+const aeFonts = async () => (await import('node:path')).resolve('server/assets/fonts');
+
+/** Where background workers call. Uses the exact deployment when Vercel's automation bypass is set, else the public site. */
+function aeWorkerBase(req: any): { base: string; headers: Record<string, string> } {
+  const bypass = process.env.VERCEL_AUTOMATION_BYPASS_SECRET?.trim();
+  if (bypass && process.env.VERCEL_URL) return { base: `https://${process.env.VERCEL_URL}`, headers: { 'x-vercel-protection-bypass': bypass } };
+  return { base: (process.env.AE_WORKER_URL?.trim() || appUrl(req)).replace(/\/$/, ''), headers: {} };
+}
+
+/** Starts `count` background workers (each renders one part and then starts the next). Never throws. */
+async function aeKick(target: { base: string; headers: Record<string, string> }, jobId: string, count: number) {
+  if (count < 1 || !/^https?:\/\//.test(target.base)) return;
+  const key = aeWorkerKey(jobId);
+  await Promise.all(Array.from({ length: count }, () => fetch(`${target.base}/api/auto-edit/work`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AE-Key': key, ...target.headers }, body: JSON.stringify({ jobId }), signal: AbortSignal.timeout(8_000),
+  }).then((r) => { if (r.status !== 202) console.warn('auto-edit kick refused', r.status); }).catch((e) => console.warn('auto-edit kick failed', e?.message))));
+}
+
+/** After the response is sent: render one unit here, then hand the next one to a fresh worker. */
+function aeContinue(target: { base: string; headers: Record<string, string> }, jobId: string, extraWorkers = 0) {
+  waitUntil((async () => {
+    await aeKick(target, jobId, extraWorkers);
+    const r = await aeProcessUnit(jobId);
+    if (r.unit === 'part') await aeKick(target, jobId, 1);
+  })().catch((e) => console.error('auto-edit background unit', e?.message)));
+}
+
+async function aeJoin(job: JobRow) {
+  const q = sql();
   const fs = await import('node:fs/promises');
   const path = await import('node:path');
+  const { createReadStream } = await import('node:fs');
+  const workDir = await aeWorkDir();
+  try {
+    const parts = await orderedParts(q, job.id);
+    const paths = parts.map((p) => aePartPath(job.user_id, job.id, p.f0, p.f1));
+    const urls = await Promise.all(paths.map((p) => aeSigned(p, 20)));
+    const output = path.join(workDir, 'omnipulse-auto-edit.mp4');
+    const title = (job.title || job.source_name.replace(/\.[a-z0-9]{2,5}$/i, '') || 'Auto-Edit').slice(0, 110);
+    await concatParts(urls, output, workDir, title);
+    const stat = await fs.stat(output);
+    const id = newId('med');
+    const name = `${title.slice(0, 160)} (Auto-Edit).mp4`;
+    const blob = await put(`renders/${job.user_id}/${id}.mp4`, createReadStream(output), { access: 'private', token: process.env.BLOB_READ_WRITE_TOKEN, contentType: 'video/mp4', addRandomSuffix: false });
+    await sql()`INSERT INTO media_assets (id, user_id, pathname, blob_url, original_name, content_type, size_bytes) VALUES (${id}, ${job.user_id}, ${blob.pathname}, ${blob.url}, ${name}, 'video/mp4', ${stat.size})`;
+    const frames = parts.length ? parts[parts.length - 1].f1 : 0;
+    await finishJob(q, job.id, { asset: { id, name, contentType: 'video/mp4', size: stat.size, createdAt: new Date().toISOString() }, pathname: blob.pathname, duration: frames / 30 });
+    await del([...paths, `${aePrefix(job.user_id, job.id)}speech.mp3`, `${aePrefix(job.user_id, job.id)}preview.mp4`]).catch((e: any) => console.error('auto-edit cleanup', e?.message));
+  } catch (error: any) {
+    console.error('auto-edit join failed', String(error?.message || '').slice(0, 600));
+    await failJob(q, job.id, 'Joining the parts into one video failed. Press Render again.');
+  } finally {
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** Claims and does one unit of work for a render job: a part, or the final join. */
+async function aeProcessUnit(jobId: string): Promise<{ unit: 'part' | 'join' | 'none'; outcome?: string; status?: string }> {
+  const q = sql();
+  const unit = await claimUnit(q, jobId);
+  if (unit.kind === 'none') return { unit: 'none', status: unit.status };
+  const job = await getJob(q, jobId);
+  if (!job) return { unit: 'none', status: 'missing' };
+  if (unit.kind === 'join') { await aeJoin(job); return { unit: 'join' }; }
+  let plan;
+  try { plan = sanitizePlan(job.plan); } catch { await failJob(q, jobId, 'The edit plan is invalid. Re-plan the edit and render again.'); return { unit: 'part', outcome: 'failed' }; }
+  const assets = await sql()`SELECT pathname FROM media_assets WHERE id=${job.asset_id} AND user_id=${job.user_id} LIMIT 1`;
+  if (!assets[0]) { await failJob(q, jobId, 'The original video is no longer in your library.'); return { unit: 'part', outcome: 'failed' }; }
+  const fs = await import('node:fs/promises');
+  const { createReadStream } = await import('node:fs');
+  const workDir = await aeWorkDir();
+  try {
+    const url = await aeSigned(String(assets[0].pathname));
+    const result = await renderPart(withSinglePart(plan, unit.f0, unit.f1), 0, url, workDir, await aeFonts(), 44_000);
+    await put(aePartPath(job.user_id, jobId, unit.f0, unit.f1), createReadStream(result.file), { access: 'private', token: process.env.BLOB_READ_WRITE_TOKEN, contentType: 'video/quicktime', addRandomSuffix: false, allowOverwrite: true });
+    return { unit: 'part', outcome: (await completePart(q, jobId, unit)) ? 'done' : 'stale' };
+  } catch (error: any) {
+    const message = String(error?.message || '');
+    const timeout = message === 'PART_TIMEOUT';
+    console.error('auto-edit part failed', jobId, unit.f0, message.slice(0, 700));
+    const outcome = await failPart(q, jobId, unit, timeout ? 'timeout' : 'error',
+      message === 'FFMPEG_NOT_AVAILABLE' ? 'The video engine is not available on the server.' : 'A section of the video could not be rendered. Try another look or format, or re-export the video as MP4.');
+    return { unit: 'part', outcome };
+  } finally {
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** Step 4: start the render on the server. It continues even if the page is closed. */
+const autoEditRenderStart: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  aeRequireStorage();
+  await rateLimit(`ae-start:${row.id}`, 40, 3600);
+  let plan;
+  try { plan = sanitizePlan(body.plan); } catch { throw new HttpError(400, 'The edit plan is invalid. Re-plan the edit and render again.', 'AE_PLAN_INVALID'); }
+  const { asset } = await aeAsset(row, plan.assetId, false);
+  const q = sql();
+  let job = await getJob(q, plan.jobId, row.id);
+  if (!job) {
+    await createDraft(q, { id: plan.jobId, userId: row.id, assetId: asset.id, sourceName: String(asset.original_name || 'Video'), analysis: {} });
+    job = await getJob(q, plan.jobId, row.id);
+  }
+  if (!job) throw new HttpError(500, 'Could not start this render.');
+  if ((job.status === 'rendering' || job.status === 'joining') && !body.restart) { json(res, 200, { ok: true, jobId: job.id, alreadyRunning: true }); return; }
+  const title = str(body.title, 120) || String(asset.original_name || 'Auto-Edit').replace(/\.[a-z0-9]{2,5}$/i, '');
+  const started = await startRender(q, { id: job.id, userId: row.id, plan, title, parts: plan.parts });
+  if (!started) throw new HttpError(409, 'This edit is being joined right now. Wait a moment and refresh.', 'AE_BUSY');
+  json(res, 200, { ok: true, jobId: job.id });
+  aeContinue(aeWorkerBase(req), job.id, 2);
+};
+
+/** One unit of render work. Called by the open page (signed-in) and by the server's own chain (signed key). */
+const autoEditWork: Handler = async ({ req, res, body }) => {
+  const jobId = aeJobId(body.jobId);
+  const key = String(req.headers['x-ae-key'] || '');
+  if (key) {
+    const expected = Buffer.from(aeWorkerKey(jobId), 'hex');
+    const given = Buffer.from(/^[a-f0-9]{64}$/.test(key) ? key : '', 'hex');
+    if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) throw new HttpError(401, 'Unauthorized');
+    json(res, 202, { ok: true });
+    aeContinue(aeWorkerBase(req), jobId);
+    return;
+  }
+  const { row } = await requireAccess(req);
+  await rateLimit(`ae-work:${row.id}`, 900, 3600);
+  const job = await getJob(sql(), jobId, row.id);
+  if (!job) throw new HttpError(404, 'This edit was not found.');
+  json(res, 200, await aeProcessUnit(jobId));
+};
+
+const aeJobView = async (job: JobRow) => {
+  const q = sql();
+  const prog = ['rendering', 'joining', 'failed'].includes(job.status) ? await progress(q, job.id) : null;
+  const result = job.status === 'done' && job.result?.pathname
+    ? { asset: job.result.asset, downloadUrl: await aeSigned(String(job.result.pathname), 60), duration: Number(job.result.duration) || 0 }
+    : null;
+  return {
+    id: job.id, status: job.status, title: job.title, sourceName: job.source_name, assetId: job.asset_id, error: job.error || '',
+    createdAt: job.created_at, updatedAt: job.updated_at, progress: prog, result,
+  };
+};
+
+const autoEditJob: Handler = async ({ req, res, query }) => {
+  const { row } = await requireAccess(req);
+  const id = aeJobId(query.get('id'));
+  const job = await getJob(sql(), id, row.id);
+  if (!job) throw new HttpError(404, 'This edit was not found.');
+  json(res, 200, { job: await aeJobView(job), ...(query.get('session') === '1' ? { analysis: job.analysis || null, state: job.state || {} } : {}) });
+  // A render whose workers all stopped is restarted by whoever looks at it.
+  if ((job.status === 'rendering' || job.status === 'joining') && Date.now() - new Date(job.updated_at).getTime() > 75_000) aeContinue(aeWorkerBase(req), id, 1);
+};
+
+const autoEditJobs: Handler = async ({ req, res }) => {
+  const { row } = await requireAccess(req);
+  const rows = await listJobs(sql(), row.id) as any[];
+  json(res, 200, { jobs: rows.map((j) => ({ id: j.id, status: j.status, title: j.title, sourceName: j.source_name, assetId: j.asset_id, error: j.error || '', createdAt: j.created_at, updatedAt: j.updated_at, resultAssetId: j.result?.asset?.id || null })) });
+};
+
+const autoEditCancel: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  await cancelJob(sql(), aeJobId(body.jobId), row.id);
+  json(res, 200, { ok: true });
+};
+
+/** Renders ~8 seconds of the real edit at a small size so the creator sees the true result before the full render. */
+const autoEditPreview: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  aeRequireStorage();
+  await rateLimit(`ae-preview:${row.id}`, 40, 3600);
+  let plan;
+  try { plan = sanitizePlan(body.plan); } catch { throw new HttpError(400, 'The edit plan is invalid. Re-plan the edit and try again.', 'AE_PLAN_INVALID'); }
+  const { url } = await aeAsset(row, plan.assetId);
+  const startFrame = Math.max(0, Math.min(plan.frames - 1, Math.round((Number(body.startSec) || 0) * 30)));
+  const small = withSinglePart(scalePlan(plan, 480), startFrame, Math.min(plan.frames, startFrame + 8 * 30));
+  const fs = await import('node:fs/promises');
   const { createReadStream } = await import('node:fs');
   const workDir = await aeWorkDir();
   try {
     let result;
-    try { result = await renderPart(plan, index, url, workDir, path.resolve('server/assets/fonts'), 44_000); }
+    try { result = await renderPart(small, 0, url, workDir, await aeFonts(), 42_000, { preview: true }); }
     catch (e: any) {
-      const message = String(e?.message || '');
-      if (message === 'FFMPEG_NOT_AVAILABLE') throw new HttpError(424, 'The video engine is not installed on the server yet.', 'FFMPEG_NOT_AVAILABLE');
-      if (message === 'PART_TIMEOUT') throw new HttpError(504, 'This part was too heavy for one pass; it will be split and retried.', 'AE_PART_TIMEOUT');
-      console.error('auto-edit part failed', message.slice(0, 900));
-      throw new HttpError(424, 'This part of the edit could not be rendered. Try another look or format, or re-export the video as MP4.', 'AE_PART_FAILED');
+      console.error('auto-edit preview failed', String(e?.message || '').slice(0, 600));
+      throw new HttpError(e?.message === 'PART_TIMEOUT' ? 504 : 424, 'The preview could not be made right now. Try again, or render the full video.', 'AE_PREVIEW_FAILED');
     }
-    const part = plan.parts[index];
-    const stat = await fs.stat(result.file);
-    await put(aePartPath(row.id, plan.jobId, part.f0, part.f1), createReadStream(result.file), { access: 'private', token: process.env.BLOB_READ_WRITE_TOKEN, contentType: 'video/quicktime', addRandomSuffix: false, allowOverwrite: true });
-    json(res, 200, { ok: true, index, f0: part.f0, f1: part.f1, bytes: stat.size });
-  } finally {
-    await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
-  }
-};
-
-/** Step 5: join the parts into one MP4 in the creator's library and clear the temporary files. */
-const autoEditFinish: Handler = async ({ req, res, body }) => {
-  const { row } = await requireAccess(req);
-  aeRequireStorage();
-  await rateLimit(`ae-finish:${row.id}`, 40, 3600);
-  let plan;
-  try { plan = sanitizePlan(body.plan); } catch { throw new HttpError(400, 'The edit plan is invalid. Re-plan the edit and render again.', 'AE_PLAN_INVALID'); }
-  const { asset } = await aeAsset(row, plan.assetId, false);
-  const fs = await import('node:fs/promises');
-  const path = await import('node:path');
-  const { createReadStream } = await import('node:fs');
-  const workDir = await aeWorkDir();
-  const partPaths = plan.parts.map((p) => aePartPath(row.id, plan.jobId, p.f0, p.f1));
-  try {
-    const urls = await Promise.all(partPaths.map((p) => aeSigned(p, 20)));
-    const output = path.join(workDir, 'omnipulse-auto-edit.mp4');
-    const baseName = String(asset.original_name || 'video').replace(/\.[a-z0-9]{2,5}$/i, '').slice(0, 80);
-    const title = str(body.title, 120) || `${baseName} (Auto-Edit)`;
-    try { await concatParts(urls, output, workDir, title); }
-    catch (e: any) {
-      console.error('auto-edit concat failed', String(e?.message || '').slice(0, 600));
-      throw new HttpError(424, 'Some parts of the edit are missing. Press Render again to redo them.', 'AE_PARTS_MISSING');
-    }
-    const stat = await fs.stat(output);
-    const id = newId('med');
-    const name = `${title}.mp4`.slice(0, 180);
-    const blob = await put(`renders/${row.id}/${id}.mp4`, createReadStream(output), { access: 'private', token: process.env.BLOB_READ_WRITE_TOKEN, contentType: 'video/mp4', addRandomSuffix: false });
-    await sql()`INSERT INTO media_assets (id, user_id, pathname, blob_url, original_name, content_type, size_bytes) VALUES (${id}, ${row.id}, ${blob.pathname}, ${blob.url}, ${name}, 'video/mp4', ${stat.size})`;
-    await del([...partPaths, `${aePrefix(row.id, plan.jobId)}speech.mp3`]).catch((e: any) => console.error('auto-edit cleanup', e?.message));
-    json(res, 200, { asset: { id, name, contentType: 'video/mp4', size: stat.size, createdAt: new Date().toISOString() }, downloadUrl: await aeSigned(blob.pathname, 60), duration: plan.frames / 30 });
+    const pathname = `${aePrefix(row.id, plan.jobId)}preview.mp4`;
+    await put(pathname, createReadStream(result.file), { access: 'private', token: process.env.BLOB_READ_WRITE_TOKEN, contentType: 'video/mp4', addRandomSuffix: false, allowOverwrite: true });
+    json(res, 200, { url: await aeSigned(pathname, 30), startSec: startFrame / 30, seconds: (small.parts[0].f1 - small.parts[0].f0) / 30 });
   } finally {
     await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -4203,7 +4345,8 @@ const routes: Record<string, Handler> = {
   'GET /system/check': systemCheck,
   'POST /auto-edit/analyze': autoEditAnalyze, 'POST /auto-edit/transcribe': autoEditTranscribe, 'POST /auto-edit/plan': autoEditPlan,
   'POST /ai/idea-lab': ideaLab,
-  'POST /auto-edit/render-part': autoEditRenderPart, 'POST /auto-edit/finish': autoEditFinish, 'POST /auto-edit/repurpose': autoEditRepurpose,
+  'POST /auto-edit/render-start': autoEditRenderStart, 'POST /auto-edit/work': autoEditWork, 'GET /auto-edit/job': autoEditJob, 'GET /auto-edit/jobs': autoEditJobs,
+  'POST /auto-edit/cancel': autoEditCancel, 'POST /auto-edit/preview': autoEditPreview, 'POST /auto-edit/repurpose': autoEditRepurpose,
   // Public liveness endpoint intentionally reveals no deployment, provider, or secret-configuration details.
   'GET /health': async ({ res }) => json(res, 200, { ok: true }),
 };

@@ -13,7 +13,7 @@ export const TimelineLauncher: React.FC<{ onOpen: (asset: LibraryAsset) => void;
   return (
     <div className="space-y-6">
       <div className="ui-hero p-6 sm:p-8">
-        <div className="grid gap-6 lg:grid-cols-[1.2fr_.8fr] lg:items-end">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,.8fr)] lg:items-end">
           <div>
             <p className="ui-eyebrow">Edit · Timeline Editor</p>
             <h1 className="mt-3 text-[30px] sm:text-[40px] font-semibold leading-[1.04] text-white">Every frame, <span className="ui-serif ui-grad-text">exactly where you want it.</span></h1>
@@ -35,13 +35,13 @@ export const TimelineLauncher: React.FC<{ onOpen: (asset: LibraryAsset) => void;
       {assets === null ? (
         <div className="flex items-center gap-2 text-sm text-slate-400"><Loader2 className="h-4 w-4 animate-spin" />Loading your clips…</div>
       ) : assets.length ? (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {assets.map((asset) => {
             const video = asset.contentType.startsWith('video/');
             const Icon = video ? Film : ImageIcon;
             return (
               <div key={asset.id} className="ui-card ui-card-interactive flex items-center gap-3 p-4">
-                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-white/10 bg-violet-500/10 text-violet-200"><Icon className="h-5 w-5" /></span>
+                <span className="grid grid-cols-1 h-11 w-11 shrink-0 place-items-center rounded-xl border border-white/10 bg-violet-500/10 text-violet-200"><Icon className="h-5 w-5" /></span>
                 <div className="min-w-0 flex-1"><p className="truncate text-[13.5px] font-medium text-white">{asset.name}</p><p className="text-[11.5px] text-slate-500">{prettySize(asset.size)} · {new Date(asset.createdAt).toLocaleDateString()}</p></div>
                 <div className="flex shrink-0 gap-1.5">
                   {video && <button type="button" onClick={() => onAutoEdit(asset)} className="ui-icon-btn !h-8 !w-8" title="Auto-Edit this video" aria-label={`Auto-Edit ${asset.name}`}><Wand2 className="h-4 w-4 text-amber-200" /></button>}

@@ -217,6 +217,32 @@ function ensureSchema() {
       await q`ALTER TABLE projects ADD COLUMN IF NOT EXISTS target_parts INT NOT NULL DEFAULT 1`;
       await q`ALTER TABLE projects ADD COLUMN IF NOT EXISTS auto_continue BOOLEAN NOT NULL DEFAULT FALSE`;
       await q`ALTER TABLE projects ADD COLUMN IF NOT EXISTS reference_assets JSONB NOT NULL DEFAULT '{}'::jsonb`;
+      await q`CREATE TABLE IF NOT EXISTS auto_edit_jobs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        asset_id TEXT NOT NULL,
+        source_name TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'draft',
+        analysis JSONB,
+        state JSONB NOT NULL DEFAULT '{}'::jsonb,
+        plan JSONB,
+        result JSONB,
+        error TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`;
+      await q`CREATE INDEX IF NOT EXISTS auto_edit_jobs_user_idx ON auto_edit_jobs (user_id, updated_at DESC)`;
+      await q`CREATE TABLE IF NOT EXISTS auto_edit_parts (
+        job_id TEXT NOT NULL,
+        f0 INT NOT NULL,
+        f1 INT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'todo',
+        tries INT NOT NULL DEFAULT 0,
+        claimed_at TIMESTAMPTZ,
+        token TEXT,
+        PRIMARY KEY (job_id, f0)
+      )`;
       await q`CREATE TABLE IF NOT EXISTS webhook_events (
         id TEXT PRIMARY KEY,
         received_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -4205,7 +4231,7 @@ var SFX = {
   riser: (d) => `aevalsrc='0.2*sin(2*PI*(80*t+170*t*t/${n3(d)}))*pow(t/${n3(d)},1.8)+0.05*sin(2*PI*(160*t+340*t*t/${n3(d)}))*pow(t/${n3(d)},2.5)':s=48000:d=${n3(d)},lowpass=f=2400`,
   boom: (d) => `aevalsrc='0.95*sin(2*PI*46*t)*exp(-4.2*t)+0.4*sin(2*PI*92*t)*exp(-7*t)+0.1*sin(2*PI*31*t)*exp(-2.5*t)':s=48000:d=${n3(d)},lowpass=f=700`
 };
-function buildPartCommand(plan, partIndex, source, paths) {
+function buildPartCommand(plan, partIndex, source, paths, opts = {}) {
   const part = plan.parts[partIndex];
   if (!part) throw new Error("PART_OUT_OF_RANGE");
   const W = plan.width, H = plan.height;
@@ -4274,6 +4300,42 @@ function buildPartCommand(plan, partIndex, source, paths) {
   }
   if (mix.length > 1) fc.push(`${mix.join("")}amix=inputs=${mix.length}:duration=first:normalize=0:dropout_transition=0,alimiter=limit=0.9:level=false,apad=whole_len=${samples},atrim=end_sample=${samples}[aout]`);
   else fc.push(`[voice]apad=whole_len=${samples},atrim=end_sample=${samples}[aout]`);
+  if (opts.preview) {
+    args.push(
+      "-filter_complex",
+      fc.join(";"),
+      "-map",
+      "[vout]",
+      "-map",
+      "[aout]",
+      "-frames:v",
+      String(frames),
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-crf",
+      "26",
+      "-pix_fmt",
+      "yuv420p",
+      "-r",
+      String(AE_FPS),
+      "-c:a",
+      "aac",
+      "-b:a",
+      "128k",
+      "-ar",
+      String(AE_SAMPLE_RATE),
+      "-ac",
+      "2",
+      "-movflags",
+      "+faststart",
+      "-f",
+      "mp4",
+      paths.output
+    );
+    return { args, assFile: paths.ass, ass: buildAss(plan, part) };
+  }
   args.push(
     "-filter_complex",
     fc.join(";"),
@@ -4352,7 +4414,7 @@ Return ONLY JSON with this shape:
 {"message":"the single core message the video passes, one sentence","summary":"2 sentences","audience":"who this is for","tone":"one of: educational, story, motivational, comedy, review, tutorial, vlog, promo, news, opinion",
 "hookTitle":"on-screen hook for the first 3 seconds, max 6 words, curiosity-driven, no emojis, no hashtags",
 "titleOptions":["3 platform titles, max 70 chars each"],
-"keyPoints":[{"line":5,"phrase":"exact words","label":"on-screen callout, max 5 words"}],
+"keyPoints":[{"line":5,"phrase":"exact words","label":"punchy on-screen callout, 2-4 words, e.g. 'Step 1: Hydrate' or '3x faster'"}],
 "emphasis":[{"line":3,"phrase":"one or two exact words worth punching in on"}],
 "suspense":{"startLine":8,"startPhrase":"exact words where tension starts","revealLine":10,"revealPhrase":"exact words of the payoff","teaser":"max 3 words like WAIT FOR IT"} or null,
 "retakes":[{"fromLine":4,"fromPhrase":"exact words","toLine":4,"toPhrase":"exact words","reason":"why this is a flubbed take that is repeated better later"}],
@@ -4360,7 +4422,7 @@ Return ONLY JSON with this shape:
 "broll":[{"line":6,"phrase":"exact words","idea":"cutaway shot idea"}],
 "publish":{"caption":"post caption, 1-3 sentences","hashtags":["5-8 tags without #"],"description":"YouTube-style description, 2-4 sentences","thumbnailText":"max 4 words","blogTitle":"title for a blog post based on this video","blogOutline":["4-6 section headings"]},
 "critique":{"hook":1-10,"clarity":1-10,"pacing":1-10,"notes":["2-4 specific, actionable notes for the creator's next take"]}}
-Rules: keyPoints max 5 and only for genuinely distinct points; emphasis max 10 (numbers, strong claims, punchlines); suspense only if the video truly builds to a payoff (start 2-6 seconds before the reveal), otherwise null; retakes only when a sentence is clearly restarted or repeated because of a mistake, and only remove the worse earlier attempt; never remove more than a few lines in total.
+Rules: keyPoints max 5 and only for genuinely distinct points; a callout label must say the point itself in the fewest words (lead with the number or verb, no filler like "the importance of", never a copied sentence, never repeat the spoken caption); emphasis max 10 (numbers, strong claims, punchlines); suspense only if the video truly builds to a payoff (start 2-6 seconds before the reveal), otherwise null; retakes only when a sentence is clearly restarted or repeated because of a mistake, and only remove the worse earlier attempt; never remove more than a few lines in total.
 
 Transcript:
 ${body}`;
@@ -4612,6 +4674,18 @@ Return ONLY JSON: ${shapes[kind] || shapes.blog}
 Transcript:
 ${transcript}`;
 }
+function scalePlan(plan, maxShort = 540) {
+  const short = Math.min(plan.width, plan.height);
+  if (short <= maxShort) return plan;
+  const k = maxShort / short;
+  const even = (v) => Math.max(2, Math.round(v * k / 2) * 2);
+  return { ...plan, width: even(plan.width), height: even(plan.height) };
+}
+function withSinglePart(plan, f0, f1) {
+  const a = Math.max(0, Math.min(plan.frames - 1, Math.round(f0)));
+  const b = Math.max(a + 1, Math.min(plan.frames, Math.round(f1)));
+  return { ...plan, parts: [{ f0: a, f1: b }] };
+}
 
 // server/lib/auto-edit-runner.ts
 async function ffmpegBin() {
@@ -4734,17 +4808,18 @@ async function analyzeMedia(source, probe, workDir, timeoutMs = 42e3) {
   const hasSpeech = probe.hasAudio && await fs.stat(speechFile).then((s) => s.size > 1e3).catch(() => false);
   return { speechFile: hasSpeech ? speechFile : null, silences: parseSilences(stderr), loudnessI: parseLoudness(stderr), color: parseSignalStats(stats) };
 }
-async function renderPart(plan, partIndex, source, workDir, fontsDir, timeoutMs) {
+async function renderPart(plan, partIndex, source, workDir, fontsDir, timeoutMs, opts = {}) {
   const path = await import("node:path");
   const fs = await import("node:fs/promises");
+  const ext = opts.preview ? "mp4" : "mov";
   const ass = path.join(workDir, `part-${partIndex}.ass`);
-  const output = path.join(workDir, `part-${partIndex}.tmp.mov`);
-  const cmd = buildPartCommand(plan, partIndex, source, { ass, fontsDir, output });
+  const output = path.join(workDir, `part-${partIndex}.tmp.${ext}`);
+  const cmd = buildPartCommand(plan, partIndex, source, { ass, fontsDir, output }, opts);
   await fs.writeFile(ass, cmd.ass, "utf8");
   const { code, stderr, timedOut } = await runFfmpeg(cmd.args, timeoutMs);
   if (timedOut) throw new Error("PART_TIMEOUT");
   if (code !== 0) throw new Error(`PART_FAILED: ${stderr.slice(-900)}`);
-  const final = path.join(workDir, `part-${partIndex}.mov`);
+  const final = path.join(workDir, `part-${partIndex}.${ext}`);
   await fs.rename(output, final);
   const part = plan.parts[partIndex];
   return { file: final, frames: part.f1 - part.f0 };
@@ -4836,6 +4911,123 @@ function sanitizeIdeas(raw, sources, max) {
   }
   return out;
 }
+
+// server/lib/auto-edit-jobs.ts
+var PART_LEASE_SECONDS = 80;
+var JOIN_LEASE_SECONDS = 100;
+var MAX_PART_TRIES = 3;
+async function createDraft(q, d) {
+  await q`INSERT INTO auto_edit_jobs (id, user_id, asset_id, source_name, status, analysis)
+    VALUES (${d.id}, ${d.userId}, ${d.assetId}, ${d.sourceName}, 'draft', ${JSON.stringify(d.analysis)}::jsonb)
+    ON CONFLICT (id) DO NOTHING`;
+}
+async function mergeAnalysis(q, id, userId, patch) {
+  await q`UPDATE auto_edit_jobs SET analysis = COALESCE(analysis, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb, updated_at = now()
+    WHERE id = ${id} AND user_id = ${userId}`;
+}
+async function saveState(q, id, userId, state, title) {
+  await q`UPDATE auto_edit_jobs SET state = ${JSON.stringify(state)}::jsonb, title = ${title}, updated_at = now()
+    WHERE id = ${id} AND user_id = ${userId}`;
+}
+async function getJob(q, id, userId) {
+  const rows = userId ? await q`SELECT * FROM auto_edit_jobs WHERE id = ${id} AND user_id = ${userId} LIMIT 1` : await q`SELECT * FROM auto_edit_jobs WHERE id = ${id} LIMIT 1`;
+  return rows[0] || null;
+}
+async function startRender(q, j) {
+  const updated = await q`UPDATE auto_edit_jobs SET status = 'rendering', plan = ${JSON.stringify(j.plan)}::jsonb, title = ${j.title},
+      result = NULL, error = '', updated_at = now()
+    WHERE id = ${j.id} AND user_id = ${j.userId} AND status <> 'joining' RETURNING id`;
+  if (!updated.length) return false;
+  await q`DELETE FROM auto_edit_parts WHERE job_id = ${j.id}`;
+  const f0s = j.parts.map((p) => p.f0);
+  const f1s = j.parts.map((p) => p.f1);
+  await q`INSERT INTO auto_edit_parts (job_id, f0, f1, state, tries)
+    SELECT ${j.id}, a.f0, a.f1, 'todo', 0 FROM unnest(${f0s}::int[], ${f1s}::int[]) AS a(f0, f1)`;
+  return true;
+}
+async function claimUnit(q, id) {
+  const claimed = await q`UPDATE auto_edit_parts p SET state = 'run', claimed_at = now(), tries = p.tries + 1, token = gen_random_uuid()::text
+    FROM (
+      SELECT job_id, f0 FROM auto_edit_parts
+      WHERE job_id = ${id}
+        AND EXISTS (SELECT 1 FROM auto_edit_jobs j WHERE j.id = ${id} AND j.status = 'rendering')
+        AND (state = 'todo' OR (state = 'run' AND claimed_at < now() - make_interval(secs => ${PART_LEASE_SECONDS})))
+      ORDER BY f0 LIMIT 1 FOR UPDATE SKIP LOCKED
+    ) c
+    WHERE p.job_id = c.job_id AND p.f0 = c.f0
+    RETURNING p.f0, p.f1, p.tries, p.token`;
+  if (claimed.length) return { kind: "part", f0: Number(claimed[0].f0), f1: Number(claimed[0].f1), tries: Number(claimed[0].tries), token: String(claimed[0].token) };
+  const joining = await q`UPDATE auto_edit_jobs SET status = 'joining', updated_at = now()
+    WHERE id = ${id}
+      AND (status = 'rendering' OR (status = 'joining' AND updated_at < now() - make_interval(secs => ${JOIN_LEASE_SECONDS})))
+      AND EXISTS (SELECT 1 FROM auto_edit_parts WHERE job_id = ${id})
+      AND NOT EXISTS (SELECT 1 FROM auto_edit_parts WHERE job_id = ${id} AND state <> 'done')
+    RETURNING id`;
+  if (joining.length) return { kind: "join" };
+  const job = await q`SELECT status FROM auto_edit_jobs WHERE id = ${id} LIMIT 1`;
+  return { kind: "none", status: job[0]?.status || "missing" };
+}
+async function completePart(q, id, part) {
+  const rows = await q`UPDATE auto_edit_parts SET state = 'done' WHERE job_id = ${id} AND f0 = ${part.f0} AND token = ${part.token} AND state = 'run' RETURNING f0`;
+  if (rows.length) await q`UPDATE auto_edit_jobs SET updated_at = now() WHERE id = ${id}`;
+  return rows.length > 0;
+}
+async function failPart(q, id, part, reason, message) {
+  const mid = part.f0 + Math.floor((part.f1 - part.f0) / 2);
+  if (reason === "timeout" && part.f1 - part.f0 >= 60) {
+    const rows = await q`WITH old AS (DELETE FROM auto_edit_parts WHERE job_id = ${id} AND f0 = ${part.f0} AND token = ${part.token} RETURNING f0, f1)
+      INSERT INTO auto_edit_parts (job_id, f0, f1, state, tries)
+      SELECT ${id}, f0, ${mid}, 'todo', 0 FROM old UNION ALL SELECT ${id}, ${mid}, f1, 'todo', 0 FROM old RETURNING f0`;
+    return rows.length ? "split" : "stale";
+  }
+  if (part.tries < MAX_PART_TRIES) {
+    const rows = await q`UPDATE auto_edit_parts SET state = 'todo', claimed_at = NULL, token = NULL WHERE job_id = ${id} AND f0 = ${part.f0} AND token = ${part.token} RETURNING f0`;
+    return rows.length ? "retry" : "stale";
+  }
+  const still = await q`SELECT 1 FROM auto_edit_parts WHERE job_id = ${id} AND f0 = ${part.f0} AND token = ${part.token}`;
+  if (!still.length) return "stale";
+  await failJob(q, id, message);
+  return "failed";
+}
+async function finishJob(q, id, result) {
+  await q`UPDATE auto_edit_jobs SET status = 'done', result = ${JSON.stringify(result)}::jsonb, error = '', updated_at = now() WHERE id = ${id}`;
+  await q`DELETE FROM auto_edit_parts WHERE job_id = ${id}`;
+}
+async function failJob(q, id, message) {
+  await q`UPDATE auto_edit_jobs SET status = 'failed', error = ${message.slice(0, 300)}, updated_at = now() WHERE id = ${id} AND status IN ('rendering', 'joining')`;
+}
+async function cancelJob(q, id, userId) {
+  await q`UPDATE auto_edit_jobs SET status = 'cancelled', updated_at = now() WHERE id = ${id} AND user_id = ${userId} AND status IN ('rendering', 'joining')`;
+}
+async function orderedParts(q, id) {
+  const rows = await q`SELECT f0, f1, state FROM auto_edit_parts WHERE job_id = ${id} ORDER BY f0`;
+  return rows.map((r) => ({ f0: Number(r.f0), f1: Number(r.f1), state: String(r.state) }));
+}
+async function progress(q, id) {
+  const rows = await q`SELECT
+      COUNT(*)::int AS total,
+      COUNT(*) FILTER (WHERE state = 'done')::int AS done,
+      COUNT(*) FILTER (WHERE state = 'run' AND claimed_at >= now() - make_interval(secs => ${PART_LEASE_SECONDS}))::int AS running,
+      COALESCE(SUM(f1 - f0) FILTER (WHERE state = 'done'), 0)::int AS frames_done,
+      COALESCE(SUM(f1 - f0), 0)::int AS frames
+    FROM auto_edit_parts WHERE job_id = ${id}`;
+  const r = rows[0] || {};
+  return { total: Number(r.total) || 0, done: Number(r.done) || 0, running: Number(r.running) || 0, framesDone: Number(r.frames_done) || 0, frames: Number(r.frames) || 0 };
+}
+async function listJobs(q, userId, limit = 12) {
+  return q`SELECT id, asset_id, source_name, title, status, error, result, created_at, updated_at,
+      (state ? 'settings') AS has_state
+    FROM auto_edit_jobs WHERE user_id = ${userId} AND status <> 'cancelled'
+      AND (status <> 'draft' OR state ? 'settings')
+    ORDER BY updated_at DESC LIMIT ${limit}`;
+}
+async function stalledJobs(q, limit = 3) {
+  return q`SELECT id FROM auto_edit_jobs WHERE status IN ('rendering', 'joining') AND updated_at < now() - interval '2 minutes'
+    AND updated_at > now() - interval '1 day' ORDER BY updated_at LIMIT ${limit}`;
+}
+
+// server/handler.ts
+import { waitUntil } from "@vercel/functions";
 
 // server/lib/scene-keyframe.ts
 function buildSceneKeyframePrompt(input) {
@@ -7794,6 +7986,7 @@ var cronDispatch = async ({ req, res, query }) => {
     await sql()`UPDATE scheduled_posts SET status=${ok.length ? "done" : "failed"}, results=${JSON.stringify(results)}::jsonb WHERE id=${j.id}`;
     if (ok.length) mail.published(u.email, u.name, j.title, ok.map((r) => r.name)).catch((e) => console.error(e));
   }
+  for (const stalled of await stalledJobs(sql()).catch(() => [])) await aeKick(aeWorkerBase(req), String(stalled.id), 2);
   let episodes = 0;
   const idle = await sql()`SELECT e.*, p.user_id, p.title AS project_title, p.target_parts, p.auto_continue FROM episodes e JOIN projects p ON p.id = e.project_id
     WHERE e.status IN ('PROCESSING', 'RENDERING') AND e.updated_at < now() - interval '2 minutes' ORDER BY e.updated_at LIMIT 3`;
@@ -8024,7 +8217,7 @@ async function streamMergedVideo(res, urls, name, beforeStream) {
 var ACTIVE_STATUSES = ["PROCESSING", "RENDERING"];
 var OPEN_STATUSES = ["PROCESSING", "RENDERING", "PAUSED", "REVIEW"];
 var MAX_SCRIPT_ATTEMPTS = 8;
-var MAX_PART_TRIES = 3;
+var MAX_PART_TRIES2 = 3;
 var MAX_PROVIDER_JOB_MS = 20 * 6e4;
 var EPISODE_TIMEOUT_MS = 3 * 36e5;
 var STEP_LEASE_SECONDS = 50;
@@ -8049,7 +8242,7 @@ function episodeView(e) {
   const entries = normalizeEntries(e.render_jobs, scenes);
   const partsTotal = entries.reduce((n, en) => n + en.parts.length, 0);
   const partsDone = entries.reduce((n, en) => n + en.parts.filter((p) => p.url).length, 0);
-  const sceneStates = entries.map((en) => en.parts.every((p) => p.url) ? "done" : en.parts.some((p) => !p.url && !p.jobId && p.tries >= MAX_PART_TRIES) ? "failed" : en.parts.some((p) => p.jobId) ? "rendering" : "waiting");
+  const sceneStates = entries.map((en) => en.parts.every((p) => p.url) ? "done" : en.parts.some((p) => !p.url && !p.jobId && p.tries >= MAX_PART_TRIES2) ? "failed" : en.parts.some((p) => p.jobId) ? "rendering" : "waiting");
   const cfg = e.brief || {};
   const note = e.status === "PROCESSING" && e.error ? `${String(e.error)}${Number(e.attempts) > 0 ? ` (try ${Number(e.attempts) + 1} of ${MAX_SCRIPT_ATTEMPTS})` : ""}` : e.status === "PROCESSING" && Number(e.attempts) > 0 ? (e.brief || {}).mode === "paste" ? "The AI helper was busy, so it is trying again. If it is still busy, your script will be used exactly as you pasted it." : "The AI writer was busy, so it is trying again by itself. Nothing is lost." : e.status === "RENDERING" && e.error ? String(e.error) : "";
   return {
@@ -8509,7 +8702,7 @@ async function stageRender(row, user, ep) {
       delete p.jobId;
       delete p.checkAt;
       delete p.retryAt;
-      p.tries = MAX_PART_TRIES;
+      p.tries = MAX_PART_TRIES2;
       p.error = timeoutMessage;
       await save();
       console.error("Video provider job exceeded maximum render time:", { episodeId: ep.id, scene: en.index + 1, part: en.parts.indexOf(p) + 1, ageMs: Date.now() - providerStartedAt });
@@ -8586,7 +8779,7 @@ async function stageRender(row, user, ep) {
                 delete p.url;
                 delete p.checkAt;
                 p.error = `Visual QA rejected this shot: ${reason}`.slice(0, 300);
-                if (p.tries < MAX_PART_TRIES) {
+                if (p.tries < MAX_PART_TRIES2) {
                   p.retryAt = Date.now() + 1e4;
                   console.warn("Visual QA rejected generated scene; retrying with a new seed:", { episodeId: ep.id, scene: en.index + 1, part: partIndex + 1, attempt: p.tries, rejectedJobId, reason });
                 } else {
@@ -8625,7 +8818,7 @@ async function stageRender(row, user, ep) {
   let started = 0;
   outer: for (const en of entries) for (let k = 0; k < en.parts.length; k++) {
     const p = en.parts[k];
-    if (p.jobId || p.url || p.tries >= MAX_PART_TRIES || (p.retryAt || 0) > Date.now()) continue;
+    if (p.jobId || p.url || p.tries >= MAX_PART_TRIES2 || (p.retryAt || 0) > Date.now()) continue;
     const previousSceneLastUrl = en.index > 0 ? entries[en.index - 1]?.parts.slice(-1)[0]?.url : void 0;
     const isEpisodeOpening = en.index === 0 && k === 0;
     const userOpeningFrameId = str(savedBrandKit.startFrameAssetId, 80);
@@ -8795,7 +8988,7 @@ async function stageRender(row, user, ep) {
     return { wait: 0 };
   }
   const running = entries.some((en) => en.parts.some((p) => p.jobId && !p.url));
-  const dead = entries.flatMap((en) => en.parts.map((p, k) => ({ en, k, p }))).find((x) => !x.p.url && !x.p.jobId && x.p.tries >= MAX_PART_TRIES);
+  const dead = entries.flatMap((en) => en.parts.map((p, k) => ({ en, k, p }))).find((x) => !x.p.url && !x.p.jobId && x.p.tries >= MAX_PART_TRIES2);
   if (dead && !running) {
     await failEpisode(ep.id, `Scene ${dead.en.index + 1} could not be rendered${dead.p.error ? `: ${dead.p.error.replace(/[.\s]+$/, "")}.` : "."} Clips that finished are kept. Tap Retry to render only the missing ones. Clips that failed do not use your video seconds.`);
     return { wait: 0 };
@@ -9493,7 +9686,8 @@ var mediaSignedUrl = async ({ req, res, query }) => {
 };
 var mediaList = async ({ req, res }) => {
   const { row } = await requireAccess(req);
-  const assets = await sql()`SELECT id, original_name AS "name", content_type AS "contentType", size_bytes AS "size", created_at AS "createdAt"
+  const assets = await sql()`SELECT id, original_name AS "name", content_type AS "contentType", size_bytes AS "size", created_at AS "createdAt",
+      (pathname LIKE 'renders/%') AS "edited"
     FROM media_assets WHERE user_id = ${row.id} ORDER BY created_at DESC LIMIT 100`;
   json(res, 200, { assets });
 };
@@ -9691,6 +9885,14 @@ var autoEditAnalyze = async ({ req, res, body }) => {
       throw new HttpError(422, "This video could not be read. Export it as MP4 (H.264 + AAC) and try again.", "AE_ANALYZE_FAILED");
     }
     const jobId = crypto4.randomBytes(12).toString("hex");
+    const partSeconds = partSecondsFor(probe);
+    await createDraft(sql(), {
+      id: jobId,
+      userId: row.id,
+      assetId: asset.id,
+      sourceName: String(asset.original_name || "Video"),
+      analysis: { probe, silences: analysis.silences.slice(0, 2e3), loudnessI: analysis.loudnessI, color: analysis.color, partSeconds, words: [], text: "", language: "" }
+    });
     if (analysis.speechFile) {
       await put(`${aePrefix(row.id, jobId)}speech.mp3`, createReadStream(analysis.speechFile), { access: "private", token: process.env.BLOB_READ_WRITE_TOKEN, contentType: "audio/mpeg", addRandomSuffix: false, allowOverwrite: true });
     }
@@ -9704,7 +9906,8 @@ var autoEditAnalyze = async ({ req, res, body }) => {
       color: analysis.color,
       speech: !!analysis.speechFile,
       transcriptionAvailable: !!process.env.GROQ_API_KEY?.trim(),
-      partSeconds: partSecondsFor(probe)
+      partSeconds,
+      edited: String(asset.pathname || "").startsWith("renders/")
     });
   } finally {
     await fs.rm(workDir, { recursive: true, force: true }).catch(() => void 0);
@@ -9740,7 +9943,10 @@ var autoEditTranscribe = async ({ req, res, body }) => {
   }
   const result = await response.json();
   const words2 = (Array.isArray(result?.words) ? result.words : []).slice(0, 6e3).map((w) => ({ w: str(w?.word, 40), s: Number(w?.start), e: Number(w?.end) })).filter((w) => w.w && Number.isFinite(w.s) && Number.isFinite(w.e) && w.e >= w.s);
-  json(res, 200, { words: words2, text: str(result?.text, 6e4), language: str(result?.language, 30), transcribed: words2.length > 0 });
+  const text2 = str(result?.text, 6e4);
+  const spoken = str(result?.language, 30);
+  await mergeAnalysis(sql(), jobId, row.id, { words: words2, text: text2, language: spoken }).catch((e) => console.error("auto-edit save words", e?.message));
+  json(res, 200, { words: words2, text: text2, language: spoken, transcribed: words2.length > 0 });
 };
 var autoEditPlan = async ({ req, res, body }) => {
   const { row } = await requireAccess(req);
@@ -9766,48 +9972,114 @@ var autoEditPlan = async ({ req, res, body }) => {
     }
   } else aiNote = words2.length ? "There is very little speech, so the edit focuses on pacing, picture and sound." : "No speech was found, so the edit focuses on silences, picture and sound.";
   const plan = planAutoEdit({ jobId, assetId: asset.id, analysis, settings, direction, partSeconds: Number(body.partSeconds) > 0 ? Math.min(12, Math.max(2, Number(body.partSeconds))) : void 0 });
+  const title = direction.titleOptions[0] || direction.hookTitle || String(asset.original_name || "").replace(/\.[a-z0-9]{2,5}$/i, "");
+  await saveState(sql(), jobId, row.id, { settings, direction, goal: str(body.goal, 300), platform: str(body.platform, 40), aiNote }, title.slice(0, 120)).catch((e) => console.error("auto-edit save state", e?.message));
   json(res, 200, { plan, aiNote });
 };
-var autoEditRenderPart = async ({ req, res, body }) => {
-  const { row } = await requireAccess(req);
-  aeRequireStorage();
-  await rateLimit(`ae-part:${row.id}`, 600, 3600);
-  let plan;
-  try {
-    plan = sanitizePlan(body.plan);
-  } catch {
-    throw new HttpError(400, "The edit plan is invalid. Re-plan the edit and render again.", "AE_PLAN_INVALID");
-  }
-  const index = Math.round(Number(body.index));
-  if (!Number.isInteger(index) || index < 0 || index >= plan.parts.length) throw new HttpError(400, "That part of the edit does not exist.");
-  const { url } = await aeAsset(row, plan.assetId);
+var aeWorkerKey = (jobId) => crypto4.createHmac("sha256", process.env.SESSION_SECRET || process.env.CRON_SECRET || "omnipulse-local").update("ae-worker:" + jobId).digest("hex");
+var aeFonts = async () => (await import("node:path")).resolve("server/assets/fonts");
+function aeWorkerBase(req) {
+  const bypass = process.env.VERCEL_AUTOMATION_BYPASS_SECRET?.trim();
+  if (bypass && process.env.VERCEL_URL) return { base: `https://${process.env.VERCEL_URL}`, headers: { "x-vercel-protection-bypass": bypass } };
+  return { base: (process.env.AE_WORKER_URL?.trim() || appUrl(req)).replace(/\/$/, ""), headers: {} };
+}
+async function aeKick(target, jobId, count) {
+  if (count < 1 || !/^https?:\/\//.test(target.base)) return;
+  const key = aeWorkerKey(jobId);
+  await Promise.all(Array.from({ length: count }, () => fetch(`${target.base}/api/auto-edit/work`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-AE-Key": key, ...target.headers },
+    body: JSON.stringify({ jobId }),
+    signal: AbortSignal.timeout(8e3)
+  }).then((r) => {
+    if (r.status !== 202) console.warn("auto-edit kick refused", r.status);
+  }).catch((e) => console.warn("auto-edit kick failed", e?.message))));
+}
+function aeContinue(target, jobId, extraWorkers = 0) {
+  waitUntil((async () => {
+    await aeKick(target, jobId, extraWorkers);
+    const r = await aeProcessUnit(jobId);
+    if (r.unit === "part") await aeKick(target, jobId, 1);
+  })().catch((e) => console.error("auto-edit background unit", e?.message)));
+}
+async function aeJoin(job) {
+  const q = sql();
   const fs = await import("node:fs/promises");
   const path = await import("node:path");
   const { createReadStream } = await import("node:fs");
   const workDir = await aeWorkDir();
   try {
-    let result;
-    try {
-      result = await renderPart(plan, index, url, workDir, path.resolve("server/assets/fonts"), 44e3);
-    } catch (e) {
-      const message = String(e?.message || "");
-      if (message === "FFMPEG_NOT_AVAILABLE") throw new HttpError(424, "The video engine is not installed on the server yet.", "FFMPEG_NOT_AVAILABLE");
-      if (message === "PART_TIMEOUT") throw new HttpError(504, "This part was too heavy for one pass; it will be split and retried.", "AE_PART_TIMEOUT");
-      console.error("auto-edit part failed", message.slice(0, 900));
-      throw new HttpError(424, "This part of the edit could not be rendered. Try another look or format, or re-export the video as MP4.", "AE_PART_FAILED");
-    }
-    const part = plan.parts[index];
-    const stat = await fs.stat(result.file);
-    await put(aePartPath(row.id, plan.jobId, part.f0, part.f1), createReadStream(result.file), { access: "private", token: process.env.BLOB_READ_WRITE_TOKEN, contentType: "video/quicktime", addRandomSuffix: false, allowOverwrite: true });
-    json(res, 200, { ok: true, index, f0: part.f0, f1: part.f1, bytes: stat.size });
+    const parts = await orderedParts(q, job.id);
+    const paths = parts.map((p) => aePartPath(job.user_id, job.id, p.f0, p.f1));
+    const urls = await Promise.all(paths.map((p) => aeSigned(p, 20)));
+    const output = path.join(workDir, "omnipulse-auto-edit.mp4");
+    const title = (job.title || job.source_name.replace(/\.[a-z0-9]{2,5}$/i, "") || "Auto-Edit").slice(0, 110);
+    await concatParts(urls, output, workDir, title);
+    const stat = await fs.stat(output);
+    const id = newId("med");
+    const name = `${title.slice(0, 160)} (Auto-Edit).mp4`;
+    const blob = await put(`renders/${job.user_id}/${id}.mp4`, createReadStream(output), { access: "private", token: process.env.BLOB_READ_WRITE_TOKEN, contentType: "video/mp4", addRandomSuffix: false });
+    await sql()`INSERT INTO media_assets (id, user_id, pathname, blob_url, original_name, content_type, size_bytes) VALUES (${id}, ${job.user_id}, ${blob.pathname}, ${blob.url}, ${name}, 'video/mp4', ${stat.size})`;
+    const frames = parts.length ? parts[parts.length - 1].f1 : 0;
+    await finishJob(q, job.id, { asset: { id, name, contentType: "video/mp4", size: stat.size, createdAt: (/* @__PURE__ */ new Date()).toISOString() }, pathname: blob.pathname, duration: frames / 30 });
+    await del([...paths, `${aePrefix(job.user_id, job.id)}speech.mp3`, `${aePrefix(job.user_id, job.id)}preview.mp4`]).catch((e) => console.error("auto-edit cleanup", e?.message));
+  } catch (error) {
+    console.error("auto-edit join failed", String(error?.message || "").slice(0, 600));
+    await failJob(q, job.id, "Joining the parts into one video failed. Press Render again.");
   } finally {
     await fs.rm(workDir, { recursive: true, force: true }).catch(() => void 0);
   }
-};
-var autoEditFinish = async ({ req, res, body }) => {
+}
+async function aeProcessUnit(jobId) {
+  const q = sql();
+  const unit = await claimUnit(q, jobId);
+  if (unit.kind === "none") return { unit: "none", status: unit.status };
+  const job = await getJob(q, jobId);
+  if (!job) return { unit: "none", status: "missing" };
+  if (unit.kind === "join") {
+    await aeJoin(job);
+    return { unit: "join" };
+  }
+  let plan;
+  try {
+    plan = sanitizePlan(job.plan);
+  } catch {
+    await failJob(q, jobId, "The edit plan is invalid. Re-plan the edit and render again.");
+    return { unit: "part", outcome: "failed" };
+  }
+  const assets = await sql()`SELECT pathname FROM media_assets WHERE id=${job.asset_id} AND user_id=${job.user_id} LIMIT 1`;
+  if (!assets[0]) {
+    await failJob(q, jobId, "The original video is no longer in your library.");
+    return { unit: "part", outcome: "failed" };
+  }
+  const fs = await import("node:fs/promises");
+  const { createReadStream } = await import("node:fs");
+  const workDir = await aeWorkDir();
+  try {
+    const url = await aeSigned(String(assets[0].pathname));
+    const result = await renderPart(withSinglePart(plan, unit.f0, unit.f1), 0, url, workDir, await aeFonts(), 44e3);
+    await put(aePartPath(job.user_id, jobId, unit.f0, unit.f1), createReadStream(result.file), { access: "private", token: process.env.BLOB_READ_WRITE_TOKEN, contentType: "video/quicktime", addRandomSuffix: false, allowOverwrite: true });
+    return { unit: "part", outcome: await completePart(q, jobId, unit) ? "done" : "stale" };
+  } catch (error) {
+    const message = String(error?.message || "");
+    const timeout = message === "PART_TIMEOUT";
+    console.error("auto-edit part failed", jobId, unit.f0, message.slice(0, 700));
+    const outcome = await failPart(
+      q,
+      jobId,
+      unit,
+      timeout ? "timeout" : "error",
+      message === "FFMPEG_NOT_AVAILABLE" ? "The video engine is not available on the server." : "A section of the video could not be rendered. Try another look or format, or re-export the video as MP4."
+    );
+    return { unit: "part", outcome };
+  } finally {
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => void 0);
+  }
+}
+var autoEditRenderStart = async ({ req, res, body }) => {
   const { row } = await requireAccess(req);
   aeRequireStorage();
-  await rateLimit(`ae-finish:${row.id}`, 40, 3600);
+  await rateLimit(`ae-start:${row.id}`, 40, 3600);
   let plan;
   try {
     plan = sanitizePlan(body.plan);
@@ -9815,29 +10087,102 @@ var autoEditFinish = async ({ req, res, body }) => {
     throw new HttpError(400, "The edit plan is invalid. Re-plan the edit and render again.", "AE_PLAN_INVALID");
   }
   const { asset } = await aeAsset(row, plan.assetId, false);
+  const q = sql();
+  let job = await getJob(q, plan.jobId, row.id);
+  if (!job) {
+    await createDraft(q, { id: plan.jobId, userId: row.id, assetId: asset.id, sourceName: String(asset.original_name || "Video"), analysis: {} });
+    job = await getJob(q, plan.jobId, row.id);
+  }
+  if (!job) throw new HttpError(500, "Could not start this render.");
+  if ((job.status === "rendering" || job.status === "joining") && !body.restart) {
+    json(res, 200, { ok: true, jobId: job.id, alreadyRunning: true });
+    return;
+  }
+  const title = str(body.title, 120) || String(asset.original_name || "Auto-Edit").replace(/\.[a-z0-9]{2,5}$/i, "");
+  const started = await startRender(q, { id: job.id, userId: row.id, plan, title, parts: plan.parts });
+  if (!started) throw new HttpError(409, "This edit is being joined right now. Wait a moment and refresh.", "AE_BUSY");
+  json(res, 200, { ok: true, jobId: job.id });
+  aeContinue(aeWorkerBase(req), job.id, 2);
+};
+var autoEditWork = async ({ req, res, body }) => {
+  const jobId = aeJobId(body.jobId);
+  const key = String(req.headers["x-ae-key"] || "");
+  if (key) {
+    const expected = Buffer.from(aeWorkerKey(jobId), "hex");
+    const given = Buffer.from(/^[a-f0-9]{64}$/.test(key) ? key : "", "hex");
+    if (given.length !== expected.length || !crypto4.timingSafeEqual(given, expected)) throw new HttpError(401, "Unauthorized");
+    json(res, 202, { ok: true });
+    aeContinue(aeWorkerBase(req), jobId);
+    return;
+  }
+  const { row } = await requireAccess(req);
+  await rateLimit(`ae-work:${row.id}`, 900, 3600);
+  const job = await getJob(sql(), jobId, row.id);
+  if (!job) throw new HttpError(404, "This edit was not found.");
+  json(res, 200, await aeProcessUnit(jobId));
+};
+var aeJobView = async (job) => {
+  const q = sql();
+  const prog = ["rendering", "joining", "failed"].includes(job.status) ? await progress(q, job.id) : null;
+  const result = job.status === "done" && job.result?.pathname ? { asset: job.result.asset, downloadUrl: await aeSigned(String(job.result.pathname), 60), duration: Number(job.result.duration) || 0 } : null;
+  return {
+    id: job.id,
+    status: job.status,
+    title: job.title,
+    sourceName: job.source_name,
+    assetId: job.asset_id,
+    error: job.error || "",
+    createdAt: job.created_at,
+    updatedAt: job.updated_at,
+    progress: prog,
+    result
+  };
+};
+var autoEditJob = async ({ req, res, query }) => {
+  const { row } = await requireAccess(req);
+  const id = aeJobId(query.get("id"));
+  const job = await getJob(sql(), id, row.id);
+  if (!job) throw new HttpError(404, "This edit was not found.");
+  json(res, 200, { job: await aeJobView(job), ...query.get("session") === "1" ? { analysis: job.analysis || null, state: job.state || {} } : {} });
+  if ((job.status === "rendering" || job.status === "joining") && Date.now() - new Date(job.updated_at).getTime() > 75e3) aeContinue(aeWorkerBase(req), id, 1);
+};
+var autoEditJobs = async ({ req, res }) => {
+  const { row } = await requireAccess(req);
+  const rows = await listJobs(sql(), row.id);
+  json(res, 200, { jobs: rows.map((j) => ({ id: j.id, status: j.status, title: j.title, sourceName: j.source_name, assetId: j.asset_id, error: j.error || "", createdAt: j.created_at, updatedAt: j.updated_at, resultAssetId: j.result?.asset?.id || null })) });
+};
+var autoEditCancel = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  await cancelJob(sql(), aeJobId(body.jobId), row.id);
+  json(res, 200, { ok: true });
+};
+var autoEditPreview = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  aeRequireStorage();
+  await rateLimit(`ae-preview:${row.id}`, 40, 3600);
+  let plan;
+  try {
+    plan = sanitizePlan(body.plan);
+  } catch {
+    throw new HttpError(400, "The edit plan is invalid. Re-plan the edit and try again.", "AE_PLAN_INVALID");
+  }
+  const { url } = await aeAsset(row, plan.assetId);
+  const startFrame = Math.max(0, Math.min(plan.frames - 1, Math.round((Number(body.startSec) || 0) * 30)));
+  const small = withSinglePart(scalePlan(plan, 480), startFrame, Math.min(plan.frames, startFrame + 8 * 30));
   const fs = await import("node:fs/promises");
-  const path = await import("node:path");
   const { createReadStream } = await import("node:fs");
   const workDir = await aeWorkDir();
-  const partPaths = plan.parts.map((p) => aePartPath(row.id, plan.jobId, p.f0, p.f1));
   try {
-    const urls = await Promise.all(partPaths.map((p) => aeSigned(p, 20)));
-    const output = path.join(workDir, "omnipulse-auto-edit.mp4");
-    const baseName = String(asset.original_name || "video").replace(/\.[a-z0-9]{2,5}$/i, "").slice(0, 80);
-    const title = str(body.title, 120) || `${baseName} (Auto-Edit)`;
+    let result;
     try {
-      await concatParts(urls, output, workDir, title);
+      result = await renderPart(small, 0, url, workDir, await aeFonts(), 42e3, { preview: true });
     } catch (e) {
-      console.error("auto-edit concat failed", String(e?.message || "").slice(0, 600));
-      throw new HttpError(424, "Some parts of the edit are missing. Press Render again to redo them.", "AE_PARTS_MISSING");
+      console.error("auto-edit preview failed", String(e?.message || "").slice(0, 600));
+      throw new HttpError(e?.message === "PART_TIMEOUT" ? 504 : 424, "The preview could not be made right now. Try again, or render the full video.", "AE_PREVIEW_FAILED");
     }
-    const stat = await fs.stat(output);
-    const id = newId("med");
-    const name = `${title}.mp4`.slice(0, 180);
-    const blob = await put(`renders/${row.id}/${id}.mp4`, createReadStream(output), { access: "private", token: process.env.BLOB_READ_WRITE_TOKEN, contentType: "video/mp4", addRandomSuffix: false });
-    await sql()`INSERT INTO media_assets (id, user_id, pathname, blob_url, original_name, content_type, size_bytes) VALUES (${id}, ${row.id}, ${blob.pathname}, ${blob.url}, ${name}, 'video/mp4', ${stat.size})`;
-    await del([...partPaths, `${aePrefix(row.id, plan.jobId)}speech.mp3`]).catch((e) => console.error("auto-edit cleanup", e?.message));
-    json(res, 200, { asset: { id, name, contentType: "video/mp4", size: stat.size, createdAt: (/* @__PURE__ */ new Date()).toISOString() }, downloadUrl: await aeSigned(blob.pathname, 60), duration: plan.frames / 30 });
+    const pathname = `${aePrefix(row.id, plan.jobId)}preview.mp4`;
+    await put(pathname, createReadStream(result.file), { access: "private", token: process.env.BLOB_READ_WRITE_TOKEN, contentType: "video/mp4", addRandomSuffix: false, allowOverwrite: true });
+    json(res, 200, { url: await aeSigned(pathname, 30), startSec: startFrame / 30, seconds: (small.parts[0].f1 - small.parts[0].f0) / 30 });
   } finally {
     await fs.rm(workDir, { recursive: true, force: true }).catch(() => void 0);
   }
@@ -9977,8 +10322,12 @@ var routes = {
   "POST /auto-edit/transcribe": autoEditTranscribe,
   "POST /auto-edit/plan": autoEditPlan,
   "POST /ai/idea-lab": ideaLab,
-  "POST /auto-edit/render-part": autoEditRenderPart,
-  "POST /auto-edit/finish": autoEditFinish,
+  "POST /auto-edit/render-start": autoEditRenderStart,
+  "POST /auto-edit/work": autoEditWork,
+  "GET /auto-edit/job": autoEditJob,
+  "GET /auto-edit/jobs": autoEditJobs,
+  "POST /auto-edit/cancel": autoEditCancel,
+  "POST /auto-edit/preview": autoEditPreview,
   "POST /auto-edit/repurpose": autoEditRepurpose,
   // Public liveness endpoint intentionally reveals no deployment, provider, or secret-configuration details.
   "GET /health": async ({ res }) => json(res, 200, { ok: true })

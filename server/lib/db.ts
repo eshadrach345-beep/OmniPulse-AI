@@ -210,6 +210,33 @@ export function ensureSchema(): Promise<void> {
       await q`ALTER TABLE projects ADD COLUMN IF NOT EXISTS target_parts INT NOT NULL DEFAULT 1`;
       await q`ALTER TABLE projects ADD COLUMN IF NOT EXISTS auto_continue BOOLEAN NOT NULL DEFAULT FALSE`;
       await q`ALTER TABLE projects ADD COLUMN IF NOT EXISTS reference_assets JSONB NOT NULL DEFAULT '{}'::jsonb`;
+      // Auto-Edit sessions: the analysis and edit choices (so an edit can be reopened) and server-side render jobs.
+      await q`CREATE TABLE IF NOT EXISTS auto_edit_jobs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        asset_id TEXT NOT NULL,
+        source_name TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'draft',
+        analysis JSONB,
+        state JSONB NOT NULL DEFAULT '{}'::jsonb,
+        plan JSONB,
+        result JSONB,
+        error TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`;
+      await q`CREATE INDEX IF NOT EXISTS auto_edit_jobs_user_idx ON auto_edit_jobs (user_id, updated_at DESC)`;
+      await q`CREATE TABLE IF NOT EXISTS auto_edit_parts (
+        job_id TEXT NOT NULL,
+        f0 INT NOT NULL,
+        f1 INT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'todo',
+        tries INT NOT NULL DEFAULT 0,
+        claimed_at TIMESTAMPTZ,
+        token TEXT,
+        PRIMARY KEY (job_id, f0)
+      )`;
       await q`CREATE TABLE IF NOT EXISTS webhook_events (
         id TEXT PRIMARY KEY,
         received_at TIMESTAMPTZ NOT NULL DEFAULT now()

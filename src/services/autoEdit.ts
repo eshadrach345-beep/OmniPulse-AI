@@ -42,9 +42,20 @@ export interface AePlan {
   direction: AeDirection;
 }
 export interface AeAnalysis { probe: AeProbe; silences: AeSpan[]; loudnessI: number | null; color: unknown; words: AeWord[]; language: string; text: string }
-export interface AnalyzeResult { jobId: string; assetId: string; name: string; probe: AeProbe; silences: AeSpan[]; loudnessI: number | null; color: unknown; speech: boolean; transcriptionAvailable: boolean; partSeconds: number }
+export interface AnalyzeResult { jobId: string; assetId: string; name: string; probe: AeProbe; silences: AeSpan[]; loudnessI: number | null; color: unknown; speech: boolean; transcriptionAvailable: boolean; partSeconds: number; edited?: boolean }
 export interface TranscribeResult { words: AeWord[]; text: string; language: string; transcribed: boolean; note?: string }
 export interface FinishResult { asset: { id: string; name: string; contentType: string; size: number; createdAt: string }; downloadUrl: string; duration: number }
+
+export type AeJobStatus = 'draft' | 'rendering' | 'joining' | 'done' | 'failed' | 'cancelled';
+export interface AeJobProgress { total: number; done: number; running: number; framesDone: number; frames: number }
+export interface AeJob {
+  id: string; status: AeJobStatus; title: string; sourceName: string; assetId: string; error: string; createdAt: string; updatedAt: string;
+  progress: AeJobProgress | null; result: FinishResult | null;
+}
+export interface AeJobSummary { id: string; status: AeJobStatus; title: string; sourceName: string; assetId: string; error: string; createdAt: string; updatedAt: string; resultAssetId: string | null }
+/** What the server remembers about an edit so it can be reopened exactly where it was left. */
+export interface AeSavedAnalysis { probe: AeProbe; silences: AeSpan[]; loudnessI: number | null; color: unknown; partSeconds: number; words: AeWord[]; text: string; language: string }
+export interface AeSavedState { settings?: AeSettings; direction?: AeDirection; goal?: string; platform?: string; aiNote?: string }
 
 export const FPS = 30;
 
@@ -53,7 +64,13 @@ export const AutoEditApi = {
   transcribe: (jobId: string, language: string) => api.post<TranscribeResult>('/auto-edit/transcribe', { jobId, language }),
   plan: (body: { jobId: string; assetId: string; analysis: AeAnalysis; settings: AeSettings; direction?: AeDirection | null; goal?: string; platform?: string; partSeconds?: number }) =>
     api.post<{ plan: AePlan; aiNote: string }>('/auto-edit/plan', body),
-  finish: (plan: AePlan, title: string) => api.post<FinishResult>('/auto-edit/finish', { plan: lean(plan), title }),
+  renderStart: (plan: AePlan, title: string, restart = false) => api.post<{ ok: true; jobId: string; alreadyRunning?: boolean }>('/auto-edit/render-start', { plan: lean(plan), title, restart }),
+  work: (jobId: string) => api.post<{ unit: 'part' | 'join' | 'none'; outcome?: string; status?: string }>('/auto-edit/work', { jobId }),
+  job: (jobId: string) => api.get<{ job: AeJob }>(`/auto-edit/job?id=${encodeURIComponent(jobId)}`),
+  session: (jobId: string) => api.get<{ job: AeJob; analysis: AeSavedAnalysis | null; state: AeSavedState }>(`/auto-edit/job?id=${encodeURIComponent(jobId)}&session=1`),
+  jobs: () => api.get<{ jobs: AeJobSummary[] }>('/auto-edit/jobs'),
+  cancel: (jobId: string) => api.post<{ ok: true }>('/auto-edit/cancel', { jobId }),
+  preview: (plan: AePlan, startSec: number) => api.post<{ url: string; startSec: number; seconds: number }>('/auto-edit/preview', { plan: lean(plan), startSec }),
   repurpose: (body: { kind: 'blog' | 'thread' | 'newsletter'; transcript: string; title: string; message: string; language: string }) =>
     api.post<{ kind: string; title: string; metaDescription: string; slug: string; markdown: string }>('/auto-edit/repurpose', body),
 };
@@ -64,67 +81,59 @@ function lean(plan: AePlan) {
   return { ...rest, removed: [], direction: { hookTitle: direction.hookTitle } };
 }
 
-function splitPart(parts: AePart[], index: number): AePart[] | null {
-  const p = parts[index];
-  if (!p || p.f1 - p.f0 < FPS * 2) return null;
-  const mid = p.f0 + Math.floor((p.f1 - p.f0) / 2);
-  return [...parts.slice(0, index), { f0: p.f0, f1: mid }, { f0: mid, f1: p.f1 }, ...parts.slice(index + 1)];
-}
-
 export interface RenderProgress { framesDone: number; frames: number; partsDone: number; parts: number; etaSec: number | null }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 /**
- * Renders every part, a few at a time. A part that is too heavy for one server call is split in two and retried;
- * brief network or server hiccups are retried. Returns the plan with its final part list (needed to join them).
+ * Follows a render that runs on the server. While the page is open it also lends a hand (renders parts itself),
+ * which makes it faster; if the page closes, the server keeps going on its own. Resolves with the finished job.
  */
-export async function renderAllParts(plan: AePlan, onProgress: (p: RenderProgress) => void, signal: { cancelled: boolean }, concurrency = 3): Promise<AePlan> {
-  let parts = [...plan.parts];
-  const done = new Set<string>();
-  const key = (p: AePart) => `${p.f0}-${p.f1}`;
-  const queue: AePart[] = [...parts];
+export async function followRender(jobId: string, onUpdate: (job: AeJob, progress: RenderProgress) => void, signal: { cancelled: boolean }, helpers = 2): Promise<AeJob> {
+  let finished = false;
   const started = Date.now();
-  let framesDone = 0;
-  const report = () => {
-    const elapsed = (Date.now() - started) / 1000;
-    const rate = framesDone > 0 ? elapsed / framesDone : null;
-    onProgress({ framesDone, frames: plan.frames, partsDone: done.size, parts: parts.length, etaSec: rate ? Math.max(1, Math.round(rate * (plan.frames - framesDone))) : null });
-  };
-  report();
-  const attempts = new Map<string, number>();
-  const worker = async () => {
-    while (queue.length && !signal.cancelled) {
-      const part = queue.shift()!;
-      const index = parts.findIndex((p) => p.f0 === part.f0 && p.f1 === part.f1);
-      if (index < 0) continue;
+  let firstFrames: number | null = null;
+  const helper = async (n: number) => {
+    await sleep(n * 700);
+    while (!finished && !signal.cancelled) {
       try {
-        await api.post('/auto-edit/render-part', { plan: lean({ ...plan, parts }), index });
-        done.add(key(part));
-        framesDone += part.f1 - part.f0;
-        report();
-      } catch (e) {
-        const tries = (attempts.get(key(part)) || 0) + 1;
-        attempts.set(key(part), tries);
-        const timeout = e instanceof ApiError && (e.code === 'AE_PART_TIMEOUT' || e.code === 'TIMEOUT' || e.status === 504);
-        const transient = e instanceof ApiError && (e.status === 0 || e.status === 502 || e.status === 503 || e.status === 429);
-        if (timeout || (transient && tries >= 2)) {
-          const split = splitPart(parts, parts.findIndex((p) => p.f0 === part.f0 && p.f1 === part.f1));
-          if (split) {
-            parts = split;
-            const mid = part.f0 + Math.floor((part.f1 - part.f0) / 2);
-            queue.unshift({ f0: part.f0, f1: mid }, { f0: mid, f1: part.f1 });
-            report();
-            continue;
-          }
+        const r = await AutoEditApi.work(jobId);
+        if (r.unit === 'none') {
+          if (r.status && r.status !== 'rendering' && r.status !== 'joining') return;
+          await sleep(4000); // every remaining part is already being rendered by someone
         }
-        if (transient && tries < 3) { await new Promise((r) => setTimeout(r, 1500 * tries)); queue.unshift(part); continue; }
-        throw e;
+      } catch (e) {
+        if (e instanceof ApiError && (e.status === 401 || e.status === 402 || e.status === 404)) return;
+        await sleep(3000);
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
-  if (signal.cancelled) throw new ApiError(0, 'Rendering was cancelled.', 'CANCELLED');
-  if (parts.some((p) => !done.has(key(p)))) throw new ApiError(0, 'Some parts did not finish. Press Render again.', 'AE_INCOMPLETE');
-  return { ...plan, parts };
+  const helping = Array.from({ length: helpers }, (_, i) => helper(i));
+  let misses = 0;
+  try {
+    while (!signal.cancelled) {
+      try {
+        const { job } = await AutoEditApi.job(jobId);
+        misses = 0;
+        const p = job.progress;
+        const frames = p?.frames || 0, done = p?.framesDone || 0;
+        if (firstFrames === null && p) firstFrames = done;
+        const gained = done - (firstFrames || 0);
+        const elapsed = (Date.now() - started) / 1000;
+        const etaSec = gained > 0 && frames > done ? Math.max(1, Math.round((elapsed / gained) * (frames - done))) : null;
+        onUpdate(job, { framesDone: done, frames, partsDone: p?.done || 0, parts: p?.total || 0, etaSec: job.status === 'joining' ? 5 : etaSec });
+        if (job.status === 'done' || job.status === 'failed' || job.status === 'cancelled' || job.status === 'draft') return job;
+      } catch (e) {
+        if (e instanceof ApiError && (e.status === 401 || e.status === 404)) throw e;
+        if (++misses >= 20) throw e;
+      }
+      await sleep(2500);
+    }
+    throw new ApiError(0, 'Stopped following the render.', 'CANCELLED');
+  } finally {
+    finished = true;
+    void Promise.allSettled(helping);
+  }
 }
 
 export const fmtTime = (sec: number) => {

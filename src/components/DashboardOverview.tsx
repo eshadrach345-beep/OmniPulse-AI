@@ -88,22 +88,22 @@ export const DashboardOverview: React.FC<Props & { userName?: string }> = ({ acc
       <section className="ui-hero p-6 sm:p-8 ui-rise">
         <p className="ui-eyebrow">{greeting()}{firstName ? `, ${firstName}` : ''}</p>
         <h1 className="mt-3 text-[30px] sm:text-[42px] font-semibold leading-[1.04] text-white">What are we <span className="ui-serif ui-grad-text">making today?</span></h1>
-        <div className="mt-7 grid gap-3 lg:grid-cols-[1.25fr_1fr_1fr]">
+        <div className="mt-7 grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)_minmax(0,1fr)]">
           <button type="button" onClick={() => onNavigate('auto-edit')} className="group relative overflow-hidden rounded-[20px] border border-amber-200/25 bg-gradient-to-br from-amber-300/[.14] via-orange-400/[.06] to-transparent p-5 text-left transition-transform hover:-translate-y-0.5">
-            <div className="flex items-center justify-between"><span className="grid h-11 w-11 place-items-center rounded-xl bg-amber-300 text-black"><Wand2 className="h-5 w-5" /></span><span className="ui-new">NEW</span></div>
+            <div className="flex items-center justify-between"><span className="grid grid-cols-1 h-11 w-11 place-items-center rounded-xl bg-amber-300 text-black"><Wand2 className="h-5 w-5" /></span><span className="ui-new">NEW</span></div>
             <p className="mt-5 text-[19px] font-semibold text-white">Auto-edit raw footage</p>
             <p className="mt-1 text-[13.5px] leading-relaxed text-slate-300">Cuts stutters and dead air, reads your message, adds hook, suspense and captions, polishes voice, colour and skin.</p>
             <div className="mt-4 flex flex-wrap gap-1.5">{[{ i: Scissors, t: 'Cuts' }, { i: Captions, t: 'Captions' }, { i: Mic, t: 'Voice' }].map((x) => <span key={x.t} className="ui-chip !bg-black/20"><x.i />{x.t}</span>)}</div>
             <ArrowRight className="absolute right-5 bottom-5 h-5 w-5 text-amber-200 transition-transform group-hover:translate-x-1" />
           </button>
           <button type="button" onClick={() => onNavigate('video-studio')} className="group relative rounded-[20px] border border-white/[.08] bg-black/20 p-5 text-left transition-transform hover:-translate-y-0.5">
-            <span className="grid h-11 w-11 place-items-center rounded-xl border border-violet-300/25 bg-violet-500/15 text-violet-200"><Clapperboard className="h-5 w-5" /></span>
+            <span className="grid grid-cols-1 h-11 w-11 place-items-center rounded-xl border border-violet-300/25 bg-violet-500/15 text-violet-200"><Clapperboard className="h-5 w-5" /></span>
             <p className="mt-5 text-[17px] font-semibold text-white">AI video from an idea</p>
             <p className="mt-1 text-[13px] leading-relaxed text-slate-400">Script, scenes, characters and voices — directed for you.</p>
             <ArrowRight className="absolute right-5 bottom-5 h-5 w-5 text-slate-400 transition-transform group-hover:translate-x-1" />
           </button>
           <button type="button" onClick={() => onNavigate('ideas')} className="group relative rounded-[20px] border border-white/[.08] bg-black/20 p-5 text-left transition-transform hover:-translate-y-0.5">
-            <span className="grid h-11 w-11 place-items-center rounded-xl border border-violet-300/25 bg-violet-500/15 text-violet-200"><Lightbulb className="h-5 w-5" /></span>
+            <span className="grid grid-cols-1 h-11 w-11 place-items-center rounded-xl border border-violet-300/25 bg-violet-500/15 text-violet-200"><Lightbulb className="h-5 w-5" /></span>
             <p className="mt-5 text-[17px] font-semibold text-white">What should I post?</p>
             <p className="mt-1 text-[13px] leading-relaxed text-slate-400">Fresh, specific ideas for creators, bloggers and filmmakers.</p>
             <ArrowRight className="absolute right-5 bottom-5 h-5 w-5 text-slate-400 transition-transform group-hover:translate-x-1" />
@@ -123,7 +123,7 @@ export const DashboardOverview: React.FC<Props & { userName?: string }> = ({ acc
         <Stat icon={Send} label="Posts published" value={published.length} onClick={() => onNavigate('analytics')} />
       </div>
 
-      <div className="grid items-start gap-6 lg:grid-cols-[1.2fr_.8fr]">
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,.8fr)]">
         <div className="ui-card p-5">
           <div className="mb-3 flex items-center justify-between gap-3">
             <div><h2 className="text-[15px] font-semibold text-white">Your latest footage</h2><p className="text-[12.5px] text-slate-500">One tap to a finished edit.</p></div>
@@ -133,7 +133,7 @@ export const DashboardOverview: React.FC<Props & { userName?: string }> = ({ acc
             <ul className="space-y-2">
               {footage.map((a) => (
                 <li key={a.id} className="flex items-center gap-3 ui-well p-3">
-                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-violet-500/10 text-violet-200"><Film className="h-5 w-5" /></span>
+                  <span className="grid grid-cols-1 h-10 w-10 shrink-0 place-items-center rounded-xl bg-violet-500/10 text-violet-200"><Film className="h-5 w-5" /></span>
                   <span className="min-w-0 flex-1"><span className="block truncate text-[13.5px] font-medium text-white">{a.name}</span><span className="text-[11.5px] text-slate-500">{prettySize(a.size)} · {new Date(a.createdAt).toLocaleDateString()}</span></span>
                   <button type="button" onClick={() => onAutoEdit(a.id)} className="ui-btn ui-btn-signal ui-btn-sm shrink-0"><Wand2 />Auto-Edit</button>
                 </li>
@@ -173,7 +173,7 @@ export const DashboardOverview: React.FC<Props & { userName?: string }> = ({ acc
 
       <SeriesShortcut onOpen={onContinueSeries} onAll={() => onNavigate('series')} />
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <div className="ui-card p-5">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-[15px] font-semibold text-white">Up next</h2>

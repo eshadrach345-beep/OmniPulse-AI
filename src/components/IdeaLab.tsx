@@ -55,7 +55,7 @@ export const IdeaLab: React.FC<Props> = ({ nicheName, onMakeVideo, onDraftPost, 
   return (
     <div className="space-y-6">
       <section className="ui-hero p-6 sm:p-9 ui-rise">
-        <div className="grid gap-8 lg:grid-cols-[1fr_1fr] lg:items-end">
+        <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-end">
           <div>
             <span className="ui-chip ui-chip-violet"><Lightbulb />Idea Lab</span>
             <h1 className="mt-4 text-[32px] sm:text-[46px] font-semibold leading-[1.03] text-white">Never stare at a blank<br /><span className="ui-serif ui-grad-text">“what do I post today?”</span></h1>
@@ -75,7 +75,7 @@ export const IdeaLab: React.FC<Props> = ({ nicheName, onMakeVideo, onDraftPost, 
       </section>
 
       <section className="ui-card p-5 sm:p-6 ui-rise ui-rise-2">
-        <div className="grid gap-3 md:grid-cols-[1.4fr_1fr_auto] md:items-end">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] md:items-end">
           <label className="block text-xs font-medium text-slate-400">Your niche or topic
             <input value={topic} onChange={(e) => setTopic(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void generate(); }} maxLength={160} className="ui-input mt-1.5" placeholder="e.g. budget travel in West Africa, AI tools for teachers, horror shorts" />
           </label>
@@ -95,7 +95,7 @@ export const IdeaLab: React.FC<Props> = ({ nicheName, onMakeVideo, onDraftPost, 
       </section>
 
       {busy && !ideas.length && (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{[0, 1, 2].map((i) => <div key={i} className="h-64 animate-pulse rounded-[20px] bg-white/[.03]" />)}</div>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">{[0, 1, 2].map((i) => <div key={i} className="h-64 animate-pulse rounded-[20px] bg-white/[.03]" />)}</div>
       )}
 
       {ideas.length > 0 && (
@@ -104,7 +104,7 @@ export const IdeaLab: React.FC<Props> = ({ nicheName, onMakeVideo, onDraftPost, 
             <div><h2 className="text-lg font-semibold text-white">{ideas.length} ideas for {topic}</h2><p className="text-sm text-slate-400">{grounded ? 'Grounded in fresh sources from the web — check the linked source before publishing claims.' : 'Evergreen angles (no live sources used).'}</p></div>
             <button type="button" onClick={generate} disabled={busy} className="ui-btn ui-btn-secondary ui-btn-sm">{busy ? <Loader2 className="animate-spin" /> : <RefreshCw />}Refresh</button>
           </div>
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {ideas.map((idea, n) => (
               <article key={idea.title} className="ui-card ui-card-interactive flex flex-col p-5 ui-rise" style={{ animationDelay: `${n * 40}ms` }}>
                 <div className="flex flex-wrap items-center gap-1.5"><span className="ui-chip ui-chip-violet">{idea.format}</span><span className="ui-chip">{EFFORT[idea.effort]}</span></div>
@@ -138,7 +138,7 @@ export const IdeaLab: React.FC<Props> = ({ nicheName, onMakeVideo, onDraftPost, 
       )}
 
       {!ideas.length && !busy && (
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {[['Specific, not generic', 'Every idea makes one clear promise to your audience.'], ['Ready to make', 'Hooks, beats, outlines and keywords included.'], ['One tap to create', 'Send an idea to the AI studio or your post drafts.']].map(([t, d]) => (
             <div key={t} className="ui-card p-5"><p className="text-[14px] font-semibold text-white">{t}</p><p className="mt-1 text-[13px] text-slate-400">{d}</p></div>
           ))}
