@@ -13,6 +13,9 @@ import { validateTrendRadarOutput } from './lib/trend-radar-validation.js';
 import { assembleParts, toNativeMultiShotPrompt, toDeapiShotPrompt, addDeapiCastNotes, buildCommercialShotPrompts } from './lib/assemble.js';
 import { refineScene, shownInstruction, proseToUnits, thoughtToVisual, type SpokenLine } from './lib/screenplay.js';
 import { renderComposition } from './lib/compositor.js';
+import { planAutoEdit, partSecondsFor, sanitizeDirection, sanitizeStoredDirection, sanitizeSettings, sanitizeWords, sanitizeSpans, sanitizeProbe, sanitizePlan, sanitizeColorStats, directorPrompt, fallbackDirection, repurposePrompt } from './lib/auto-edit.js';
+import { probeMedia, analyzeMedia, renderPart, concatParts } from './lib/auto-edit-runner.js';
+import { ideaPrompt, sanitizeIdeas, type IdeaSource } from './lib/idea-lab.js';
 import { buildSceneKeyframePrompt, buildCanonicalPropLock, chooseSceneKeyframeReference, resolveSceneOpeningFrameUrl } from './lib/scene-keyframe.js';
 import { mergeClips, lastFrameJpeg, sampleVideoFrames, sampleVideoFileFrames } from './lib/merge.js';
 import { parseVideoProvider, shouldAttemptKlingMultiShot, shouldFallbackToDeapi, requiresKlingMultiShot, isVeoProvider } from './lib/video-provider-policy.js';
@@ -3939,6 +3942,244 @@ const ownerOverview: Handler = async ({ req, res }) => {
   json(res, 200, { users: users[0] || {}, payments: payments[0] || {}, support: support[0] || {} });
 };
 
+// ---------------------------------------------------------------- Auto-Edit (AI editor for the creator's own footage)
+const AE_MAX_SOURCE_SECONDS = 480;
+const AE_JOB_RE = /^[a-z0-9]{16,40}$/;
+const aePrefix = (uid: string, jobId: string) => `autoedit/${uid}/${jobId}/`;
+const aePartPath = (uid: string, jobId: string, f0: number, f1: number) => `${aePrefix(uid, jobId)}part-${String(f0).padStart(7, '0')}-${f1}.mov`;
+function aeJobId(v: unknown): string {
+  const id = String(v || '');
+  if (!AE_JOB_RE.test(id)) throw new HttpError(400, 'This edit session has expired. Start the Auto-Edit again.', 'AE_JOB_INVALID');
+  return id;
+}
+async function aeSigned(pathname: string, minutes = 30): Promise<string> {
+  const token = await issueSignedToken({ operations: ['get'] });
+  return (await presignUrl(token, { pathname, operation: 'get', access: 'private', validUntil: Date.now() + minutes * 60 * 1000 })).presignedUrl;
+}
+async function aeAsset(row: any, assetId: string, withUrl = true): Promise<{ asset: any; url: string }> {
+  if (!assetId) throw new HttpError(400, 'Choose a video from your library first.');
+  const rows = await sql()`SELECT id, pathname, original_name, content_type, size_bytes FROM media_assets WHERE id=${assetId} AND user_id=${row.id} LIMIT 1`;
+  const asset = rows[0] as any;
+  if (!asset) throw new HttpError(404, 'That video is no longer in your library.', 'MEDIA_NOT_FOUND');
+  if (!String(asset.content_type || '').startsWith('video/')) throw new HttpError(415, 'Auto-Edit works on video files. Choose an MP4, MOV, WebM or MKV upload.', 'AE_NOT_VIDEO');
+  return { asset, url: withUrl ? await aeSigned(String(asset.pathname)) : '' };
+}
+async function aeWorkDir(): Promise<string> {
+  const fs = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  return fs.mkdtemp(path.join(os.tmpdir(), 'omnipulse-ae-'));
+}
+function aeRequireStorage() {
+  if (!process.env.BLOB_READ_WRITE_TOKEN) throw new HttpError(503, 'Private media storage is not configured.', 'STORAGE_UNAVAILABLE');
+}
+
+/** Step 1: read the file once — length, picture, silences, loudness, colour — and keep a small speech track for transcription. */
+const autoEditAnalyze: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  aeRequireStorage();
+  await rateLimit(`ae-analyze:${row.id}`, 30, 3600);
+  const { asset, url } = await aeAsset(row, str(body.assetId, 80));
+  const probe = await probeMedia(url);
+  if (!probe.hasVideo || !probe.duration || !probe.width) throw new HttpError(422, 'We could not read the picture in this file. Export it as MP4 (H.264) and upload it again.', 'AE_UNREADABLE');
+  if (probe.duration > AE_MAX_SOURCE_SECONDS) throw new HttpError(413, `Auto-Edit takes videos up to ${AE_MAX_SOURCE_SECONDS / 60} minutes. This one is ${Math.ceil(probe.duration / 60)} minutes: trim it or split it into parts first.`, 'AE_TOO_LONG');
+  const fs = await import('node:fs/promises');
+  const { createReadStream } = await import('node:fs');
+  const workDir = await aeWorkDir();
+  try {
+    let analysis;
+    try { analysis = await analyzeMedia(url, probe, workDir, 42_000); }
+    catch (e: any) {
+      console.error('auto-edit analyze failed', String(e?.message || '').slice(0, 600));
+      if (String(e?.message) === 'ANALYZE_TIMEOUT') throw new HttpError(504, 'Reading this video took too long. Try a shorter clip or a smaller file (1080p is plenty).', 'AE_ANALYZE_TIMEOUT');
+      throw new HttpError(422, 'This video could not be read. Export it as MP4 (H.264 + AAC) and try again.', 'AE_ANALYZE_FAILED');
+    }
+    const jobId = crypto.randomBytes(12).toString('hex');
+    if (analysis.speechFile) {
+      await put(`${aePrefix(row.id, jobId)}speech.mp3`, createReadStream(analysis.speechFile), { access: 'private', token: process.env.BLOB_READ_WRITE_TOKEN, contentType: 'audio/mpeg', addRandomSuffix: false, allowOverwrite: true });
+    }
+    json(res, 200, {
+      jobId, assetId: asset.id, name: String(asset.original_name || 'Video'), probe,
+      silences: analysis.silences.slice(0, 2000), loudnessI: analysis.loudnessI, color: analysis.color,
+      speech: !!analysis.speechFile, transcriptionAvailable: !!process.env.GROQ_API_KEY?.trim(), partSeconds: partSecondsFor(probe),
+    });
+  } finally {
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+};
+
+/** Step 2: word-level transcript. Fillers are deliberately kept in the transcript so they can be cut. */
+const autoEditTranscribe: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  aeRequireStorage();
+  await rateLimit(`ae-transcribe:${row.id}`, 30, 3600);
+  const jobId = aeJobId(body.jobId);
+  const groqKey = process.env.GROQ_API_KEY?.trim();
+  if (!groqKey) { json(res, 200, { words: [], text: '', language: '', transcribed: false, note: 'Speech-to-text is not switched on, so the edit will cut silences but not words.' }); return; }
+  const language = /^[a-z]{2}$/.test(String(body.language || '')) ? String(body.language) : '';
+  const form = new FormData();
+  form.set('model', 'whisper-large-v3');
+  form.set('url', await aeSigned(`${aePrefix(row.id, jobId)}speech.mp3`, 15));
+  form.set('response_format', 'verbose_json');
+  form.set('temperature', '0');
+  if (language) form.set('language', language);
+  // Whisper drops "um/uh" unless the prompt shows them; this keeps disfluencies in the text so they can be removed.
+  if (!language || language === 'en') form.set('prompt', 'Umm, so, uh, I I mean, like, hmm... Okay, here is what I, uh, I want to say.');
+  form.append('timestamp_granularities[]', 'word');
+  form.append('timestamp_granularities[]', 'segment');
+  const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: `Bearer ${groqKey}` }, body: form, signal: AbortSignal.timeout(48_000) });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    console.error('auto-edit transcription failed', response.status, detail.slice(0, 400));
+    if (response.status === 429) throw new HttpError(429, 'Speech-to-text is busy right now. Wait a minute and press Try again.', 'TRANSCRIPTION_RATE_LIMIT');
+    json(res, 200, { words: [], text: '', language: '', transcribed: false, note: 'The speech in this video could not be transcribed, so the edit will cut silences but not words.' });
+    return;
+  }
+  const result: any = await response.json();
+  const words = (Array.isArray(result?.words) ? result.words : []).slice(0, 6000)
+    .map((w: any) => ({ w: str(w?.word, 40), s: Number(w?.start), e: Number(w?.end) }))
+    .filter((w: any) => w.w && Number.isFinite(w.s) && Number.isFinite(w.e) && w.e >= w.s);
+  json(res, 200, { words, text: str(result?.text, 60_000), language: str(result?.language, 30), transcribed: words.length > 0 });
+};
+
+/** Step 3: the AI reads the message and directs the edit; the cut list itself is built deterministically. */
+const autoEditPlan: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  await rateLimit(`ae-plan:${row.id}`, 80, 3600);
+  const jobId = aeJobId(body.jobId);
+  const { asset } = await aeAsset(row, str(body.assetId, 80), false);
+  const a = body.analysis && typeof body.analysis === 'object' ? body.analysis : {};
+  const probe = sanitizeProbe(a.probe);
+  if (!probe.duration) throw new HttpError(400, 'Analyse the video before planning the edit.');
+  const words = sanitizeWords(a.words, probe.duration);
+  const analysis = { probe, words, silences: sanitizeSpans(a.silences, probe.duration), loudnessI: Number.isFinite(Number(a.loudnessI)) && a.loudnessI !== null ? Number(a.loudnessI) : null, color: sanitizeColorStats(a.color), language: str(a.language, 30), text: '' };
+  const settings = sanitizeSettings(body.settings);
+  let direction = fallbackDirection(words);
+  let aiNote = '';
+  if (body.direction && typeof body.direction === 'object') direction = sanitizeStoredDirection(body.direction, words.length);
+  else if (words.length >= 8) {
+    try {
+      const raw = await geminiJson(directorPrompt(words, { goal: str(body.goal, 300), platform: str(body.platform, 40), language: analysis.language, durationSec: probe.duration }), { timeoutMs: 30_000, deadlineMs: 40_000, maxTokens: 3500 });
+      direction = sanitizeDirection(raw, words);
+    } catch (e: any) {
+      console.error('auto-edit director failed', e?.message);
+      aiNote = 'The AI director was busy, so this plan uses automatic cleanup and enhancement only. Press "Re-read the video" to try again.';
+    }
+  } else aiNote = words.length ? 'There is very little speech, so the edit focuses on pacing, picture and sound.' : 'No speech was found, so the edit focuses on silences, picture and sound.';
+  const plan = planAutoEdit({ jobId, assetId: asset.id, analysis, settings, direction, partSeconds: Number(body.partSeconds) > 0 ? Math.min(12, Math.max(2, Number(body.partSeconds))) : undefined });
+  json(res, 200, { plan, aiNote });
+};
+
+/** Step 4: render one part of the finished edit (parts run in parallel from the browser). */
+const autoEditRenderPart: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  aeRequireStorage();
+  await rateLimit(`ae-part:${row.id}`, 600, 3600);
+  let plan;
+  try { plan = sanitizePlan(body.plan); } catch { throw new HttpError(400, 'The edit plan is invalid. Re-plan the edit and render again.', 'AE_PLAN_INVALID'); }
+  const index = Math.round(Number(body.index));
+  if (!Number.isInteger(index) || index < 0 || index >= plan.parts.length) throw new HttpError(400, 'That part of the edit does not exist.');
+  const { url } = await aeAsset(row, plan.assetId);
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  const { createReadStream } = await import('node:fs');
+  const workDir = await aeWorkDir();
+  try {
+    let result;
+    try { result = await renderPart(plan, index, url, workDir, path.resolve('server/assets/fonts'), 44_000); }
+    catch (e: any) {
+      const message = String(e?.message || '');
+      if (message === 'FFMPEG_NOT_AVAILABLE') throw new HttpError(424, 'The video engine is not installed on the server yet.', 'FFMPEG_NOT_AVAILABLE');
+      if (message === 'PART_TIMEOUT') throw new HttpError(504, 'This part was too heavy for one pass; it will be split and retried.', 'AE_PART_TIMEOUT');
+      console.error('auto-edit part failed', message.slice(0, 900));
+      throw new HttpError(424, 'This part of the edit could not be rendered. Try another look or format, or re-export the video as MP4.', 'AE_PART_FAILED');
+    }
+    const part = plan.parts[index];
+    const stat = await fs.stat(result.file);
+    await put(aePartPath(row.id, plan.jobId, part.f0, part.f1), createReadStream(result.file), { access: 'private', token: process.env.BLOB_READ_WRITE_TOKEN, contentType: 'video/quicktime', addRandomSuffix: false, allowOverwrite: true });
+    json(res, 200, { ok: true, index, f0: part.f0, f1: part.f1, bytes: stat.size });
+  } finally {
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+};
+
+/** Step 5: join the parts into one MP4 in the creator's library and clear the temporary files. */
+const autoEditFinish: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  aeRequireStorage();
+  await rateLimit(`ae-finish:${row.id}`, 40, 3600);
+  let plan;
+  try { plan = sanitizePlan(body.plan); } catch { throw new HttpError(400, 'The edit plan is invalid. Re-plan the edit and render again.', 'AE_PLAN_INVALID'); }
+  const { asset } = await aeAsset(row, plan.assetId, false);
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  const { createReadStream } = await import('node:fs');
+  const workDir = await aeWorkDir();
+  const partPaths = plan.parts.map((p) => aePartPath(row.id, plan.jobId, p.f0, p.f1));
+  try {
+    const urls = await Promise.all(partPaths.map((p) => aeSigned(p, 20)));
+    const output = path.join(workDir, 'omnipulse-auto-edit.mp4');
+    const baseName = String(asset.original_name || 'video').replace(/\.[a-z0-9]{2,5}$/i, '').slice(0, 80);
+    const title = str(body.title, 120) || `${baseName} (Auto-Edit)`;
+    try { await concatParts(urls, output, workDir, title); }
+    catch (e: any) {
+      console.error('auto-edit concat failed', String(e?.message || '').slice(0, 600));
+      throw new HttpError(424, 'Some parts of the edit are missing. Press Render again to redo them.', 'AE_PARTS_MISSING');
+    }
+    const stat = await fs.stat(output);
+    const id = newId('med');
+    const name = `${title}.mp4`.slice(0, 180);
+    const blob = await put(`renders/${row.id}/${id}.mp4`, createReadStream(output), { access: 'private', token: process.env.BLOB_READ_WRITE_TOKEN, contentType: 'video/mp4', addRandomSuffix: false });
+    await sql()`INSERT INTO media_assets (id, user_id, pathname, blob_url, original_name, content_type, size_bytes) VALUES (${id}, ${row.id}, ${blob.pathname}, ${blob.url}, ${name}, 'video/mp4', ${stat.size})`;
+    await del([...partPaths, `${aePrefix(row.id, plan.jobId)}speech.mp3`]).catch((e: any) => console.error('auto-edit cleanup', e?.message));
+    json(res, 200, { asset: { id, name, contentType: 'video/mp4', size: stat.size, createdAt: new Date().toISOString() }, downloadUrl: await aeSigned(blob.pathname, 60), duration: plan.frames / 30 });
+  } finally {
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+};
+
+/** Turns the spoken content of an edited video into a blog post, thread or newsletter. */
+const autoEditRepurpose: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  await rateLimit(`ae-repurpose:${row.id}`, 30, 3600);
+  const kind = (['blog', 'thread', 'newsletter'] as const).find((k) => k === body.kind) || 'blog';
+  const transcript = str(body.transcript, 24_000);
+  if (transcript.split(/\s+/).length < 40) throw new HttpError(400, 'There is not enough speech in this video to write from. Talk for at least 20 seconds.', 'AE_TOO_LITTLE_SPEECH');
+  let raw: any;
+  try { raw = await geminiJson(repurposePrompt(transcript, kind, { title: str(body.title, 120), message: str(body.message, 240), language: str(body.language, 30) }), { timeoutMs: 35_000, deadlineMs: 45_000, maxTokens: 4500 }); }
+  catch { throw new HttpError(424, 'The writer is busy right now. Try again in a moment.', 'AE_REPURPOSE_FAILED'); }
+  const markdown = str(raw?.markdown, 20_000);
+  if (!markdown) throw new HttpError(424, 'The writer returned an empty draft. Try again.', 'AE_REPURPOSE_EMPTY');
+  json(res, 200, { kind, title: str(raw?.title, 160), metaDescription: str(raw?.metaDescription, 200), slug: str(raw?.slug, 100).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, ''), markdown });
+};
+
+// ---------------------------------------------------------------- Idea Lab
+const ideaLab: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  await rateLimit(`idea-lab:${row.id}`, 25, 3600);
+  const audience = (['creator', 'blogger', 'filmmaker', 'brand'] as const).find((a) => a === body.audience) || 'creator';
+  const topic = str(body.topic, 160);
+  if (topic.length < 2) throw new HttpError(400, 'Tell us your niche or topic first.');
+  const count = Math.min(9, Math.max(3, Math.round(Number(body.count) || 6)));
+  let sources: IdeaSource[] = [];
+  if (body.fresh !== false) {
+    try {
+      const research = await Promise.race([
+        webTrendResearch(topic, str(body.focus, 120)),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('IDEA_RESEARCH_TIMEOUT')), 18_000)),
+      ]);
+      sources = research.sources.slice(0, 8).map((s) => ({ title: str(s.title, 160), url: s.url, domain: str(s.domain, 80), snippet: str(s.snippet, 280), publishedAt: s.publishedAt ? str(s.publishedAt, 40) : undefined }));
+    } catch (e: any) { console.warn('idea lab research skipped', e?.message); }
+  }
+  let raw: any;
+  try {
+    raw = await geminiJson(ideaPrompt({ audience, topic, platform: str(body.platform, 40), count, sources, today: new Date().toISOString().slice(0, 10) }), { timeoutMs: 26_000, deadlineMs: 32_000, maxTokens: 5000 });
+  } catch { throw new HttpError(424, 'The idea engine is busy. Try again in a moment.', 'IDEAS_FAILED'); }
+  const ideas = sanitizeIdeas(raw, sources, count);
+  if (!ideas.length) throw new HttpError(424, 'No usable ideas came back. Try a more specific topic.', 'IDEAS_EMPTY');
+  json(res, 200, { ideas, grounded: sources.length > 0, sources: sources.length });
+};
+
 // ---------------------------------------------------------------- router
 const routes: Record<string, Handler> = {
   'POST /auth/register': register, 'POST /auth/verify': verifyEmail, 'POST /auth/resend': resend, 'POST /auth/login': login,
@@ -3960,6 +4201,9 @@ const routes: Record<string, Handler> = {
   'POST /episodes/create': episodeCreate, 'POST /episodes/retry': episodeRetry, 'GET /episodes/status': episodeStatus, 'GET /episodes/clip': episodeClip, 'POST /episodes/pause': episodePause, 'POST /episodes/resume': episodeResume, 'POST /episodes/edit': episodeEdit, 'GET /episodes/video': episodeVideo, 'GET /projects': projectsList, 'GET /projects/get': projectGet, 'POST /projects/reference/clean-plate': projectCleanPlate,
   'GET /cron/dispatch': cronDispatch, 'POST /cron/dispatch': cronDispatch,
   'GET /system/check': systemCheck,
+  'POST /auto-edit/analyze': autoEditAnalyze, 'POST /auto-edit/transcribe': autoEditTranscribe, 'POST /auto-edit/plan': autoEditPlan,
+  'POST /ai/idea-lab': ideaLab,
+  'POST /auto-edit/render-part': autoEditRenderPart, 'POST /auto-edit/finish': autoEditFinish, 'POST /auto-edit/repurpose': autoEditRepurpose,
   // Public liveness endpoint intentionally reveals no deployment, provider, or secret-configuration details.
   'GET /health': async ({ res }) => json(res, 200, { ok: true }),
 };

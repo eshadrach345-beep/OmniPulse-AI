@@ -1,0 +1,159 @@
+// Auto-Edit tests: cut detection, planning, request guards, subtitle output and a small real FFmpeg render.
+// CPU only: no API keys, uploads or network calls.
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { loadAutoEdit } from './ae-compile.mjs';
+
+const AE = await loadAutoEdit();
+const W = (w, s, e) => ({ w, s, e });
+try {
+  // ---- disfluencies
+  const words = [W('So', 0.5, 0.7), W('um', 0.8, 1.1), W('I', 1.2, 1.3), W('I', 1.4, 1.5), W('want', 1.55, 1.8), W('to', 1.85, 1.95), W('w-', 2.0, 2.1), W('win', 2.15, 2.5),
+    W('I', 2.6, 2.7), W('want', 2.75, 2.95), W('I', 3.0, 3.1), W('want', 3.15, 3.4), W('this', 3.45, 3.7), W('you', 3.9, 4.0), W('know', 4.05, 4.25), W('today', 4.5, 4.9)];
+  const marks = AE.detectDisfluencies(words, { fillers: true, stutters: true, aggressive: false });
+  assert.equal(marks.get(1), 'filler', 'um is a filler');
+  assert.equal(marks.get(2), 'stutter', 'first of a repeated word is cut');
+  assert.equal(marks.has(3), false, 'last repeat is kept');
+  assert.equal(marks.get(6), 'stutter', 'broken fragment before the word is cut');
+  assert.equal(marks.get(8), 'stutter', 'repeated phrase: first copy cut');
+  assert.equal(marks.has(13), false, '"you know" is kept unless aggressive');
+  const aggressive = AE.detectDisfluencies(words, { fillers: true, stutters: true, aggressive: true });
+  assert.equal(aggressive.get(13), 'filler');
+  const none = AE.detectDisfluencies(words, { fillers: false, stutters: false, aggressive: false });
+  assert.equal(none.size, 0);
+  // Numbers repeated on purpose ("one one") are not stutters.
+  assert.equal(AE.detectDisfluencies([W('10', 0, 0.2), W('10', 0.3, 0.5)], { fillers: true, stutters: true, aggressive: false }).size, 0);
+
+  // ---- keep ranges
+  const probe = { duration: 12, width: 1080, height: 1920, fps: 30, hasAudio: true, hasVideo: true, rotation: 0, videoCodec: 'h264' };
+  const speech = [W('hello', 1.0, 1.4), W('um', 1.5, 1.9), W('world', 2.0, 2.4), W('this', 5.0, 5.3), W('is', 5.35, 5.5), W('great', 5.55, 6.0)];
+  const kr = AE.buildKeepRanges({ words: speech, silences: [], probe }, new Set([1]), 'tight');
+  assert.ok(kr.keep.length >= 3, 'filler and long pause both create cuts');
+  assert.ok(kr.keep.every((k) => !(k.s < 1.85 && k.e > 1.55)), 'filler audio is never kept');
+  assert.ok(kr.keep[0].s > 0.8, 'leading dead air is removed');
+  assert.ok(kr.pauses.length >= 1, 'the 2.6 s pause is reported');
+  const noSpeech = AE.buildKeepRanges({ words: [], silences: [{ s: 3, e: 7 }], probe }, new Set(), 'tight');
+  assert.ok(noSpeech.keep.length === 2 && noSpeech.keep[0].e < 3.5 && noSpeech.keep[1].s > 6.5, 'without speech only long silences are cut');
+
+  // ---- plan
+  const long = [];
+  let t = 0.4;
+  const script = 'so um today I I want to show you the biggest mistake most creators make and it costs them views wait for it the answer is consistency follow for more'.split(' ');
+  for (const w of script) { long.push(W(w, t, t + 0.25)); t += w === 'mistake' ? 2.2 : 0.32; }
+  const analysis = { probe: { ...probe, duration: t + 1 }, words: long, silences: [], loudnessI: -22, color: { yavg: 80, ylow: 30, yhigh: 150, uavg: 134, vavg: 126, satavg: 30, samples: 10 }, language: 'en', text: '' };
+  const lines = AE.transcriptLines(long);
+  const raw = {
+    hookTitle: 'The #1 creator mistake #viral', keyPoints: [{ line: 1, phrase: 'biggest mistake', label: 'The mistake' }, { line: 9, phrase: 'nope', label: 'ghost' }],
+    emphasis: [{ line: 1, phrase: 'biggest' }, { line: 2, phrase: 'consistency' }],
+    suspense: { startLine: 2, startPhrase: 'wait for it', revealLine: 2, revealPhrase: 'consistency', teaser: 'WAIT FOR IT' },
+    retakes: [{ fromLine: 1, fromPhrase: 'so', toLine: 2, toPhrase: 'more', reason: 'everything' }], cta: 'Follow for more',
+  };
+  assert.ok(lines.length >= 1);
+  const direction = AE.sanitizeDirection(raw, long);
+  assert.equal(direction.hookTitle, 'The #1 creator mistake', 'numbers survive, hashtags do not');
+  assert.equal(direction.keyPoints.length, 1, 'phrases that are not in the transcript are dropped');
+  assert.equal(direction.retakes.length, 0, 'a "retake" that would delete the whole video is refused');
+  assert.ok(direction.suspense && direction.suspense.revealWord > direction.suspense.startWord);
+  const plan = AE.planAutoEdit({ jobId: 'abcdef0123456789abcd', assetId: 'med_1', analysis, settings: AE.DEFAULT_AE_SETTINGS, direction, partSeconds: 4 });
+  const frameSum = plan.segments.reduce((a, s) => a + s.n, 0);
+  assert.equal(frameSum, plan.frames);
+  assert.equal(plan.parts[0].f0, 0);
+  assert.equal(plan.parts[plan.parts.length - 1].f1, plan.frames);
+  for (let i = 1; i < plan.parts.length; i++) assert.equal(plan.parts[i].f0, plan.parts[i - 1].f1, 'parts are contiguous');
+  assert.ok(plan.stats.fillers >= 1 && plan.stats.stutters >= 1 && plan.stats.secondsRemoved > 1);
+  assert.ok(plan.segments.some((s) => s.zoom > 1), 'jump cuts get a punch-in');
+  assert.ok(plan.captions.every((c) => c.s >= 0 && c.e <= plan.frames / 30 + 1e-6 && c.e > c.s));
+  assert.ok(!plan.captions.some((c) => c.t.toLowerCase() === 'um'), 'cut words never appear in captions');
+  assert.ok(plan.fx.some((f) => f.kind === 'suspense') && plan.fx.some((f) => f.kind === 'reveal'));
+  const cta = plan.overlays.find((o) => o.kind === 'cta');
+  const reveal = plan.fx.find((f) => f.kind === 'reveal');
+  if (cta && reveal) assert.ok(cta.s >= reveal.e, 'CTA never covers the reveal');
+  assert.ok(plan.grade.gamma > 1, 'dark footage is lifted');
+  assert.ok(plan.grade.b < 0, 'a blue cast is pulled back');
+  assert.ok(plan.gainDb > 0, 'quiet voice is raised');
+
+  // ---- request guards
+  const roundTrip = AE.sanitizePlan(JSON.parse(JSON.stringify(plan)));
+  assert.equal(roundTrip.frames, plan.frames);
+  assert.throws(() => AE.sanitizePlan({ ...plan, jobId: '../../etc' }), /PLAN_INVALID/);
+  assert.throws(() => AE.sanitizePlan({ ...plan, parts: [{ f0: 0, f1: 3 }] }), /PLAN_INVALID/, 'parts must cover the whole film');
+  assert.throws(() => AE.sanitizePlan({ ...plan, parts: [{ f0: 0, f1: plan.frames }].concat([]), segments: [{ s: 0, n: 30 * 3600 * 2, zoom: 1 }] }), /PLAN_INVALID/);
+  const hostile = AE.sanitizePlan({ ...plan, segments: plan.segments.map((s) => ({ ...s, zoom: 99 })), overlays: [{ kind: 'hook', text: '{\\p1}m 0 0 l 9999 9999', s: 0, e: 2 }], settings: { ...plan.settings, accent: "red';rm" } });
+  assert.ok(hostile.segments.every((s) => s.zoom <= 1.3));
+  assert.equal(hostile.settings.accent, AE.DEFAULT_AE_SETTINGS.accent);
+  const ass = AE.buildAss(hostile, hostile.parts[0]);
+  assert.ok(!ass.includes('{\\p1}m 0 0 l 9999'), 'override tags in user text are neutralised');
+  assert.match(ass, /Style: Cap,Montserrat Black/);
+  assert.equal(AE.sanitizeSettings({ pace: 'warp', look: 'cinematic' }).pace, 'tight');
+  assert.equal(AE.sanitizeSettings({ look: 'cinematic' }).look, 'cinematic');
+  const stored = AE.sanitizeStoredDirection({ ...direction, emphasis: [1, 99999, -3] }, long.length);
+  assert.deepEqual(stored.emphasis, [1]);
+
+  // ---- FFmpeg command
+  const cmd = AE.buildPartCommand(roundTrip, 0, 'https://blob.example/video.mp4?sig=1', { ass: '/tmp/x/part-0.ass', fontsDir: '/var/task/server/assets/fonts', output: '/tmp/x/part-0.mov' });
+  const fc = cmd.args[cmd.args.indexOf('-filter_complex') + 1];
+  assert.ok(cmd.args.includes(String(roundTrip.parts[0].f1 - roundTrip.parts[0].f0)), 'exact frame count is enforced');
+  assert.match(fc, /concat=n=\d+:v=1:a=1/);
+  assert.match(fc, /atrim=end_sample=\d+\[aout\]/);
+  assert.throws(() => AE.buildPartCommand(roundTrip, 0, 'x', { ass: "/tmp/a'b.ass", fontsDir: '/f', output: '/o.mov' }), /UNSAFE_PATH/);
+
+  // ---- probe parsing
+  const probeText = `Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'in.mov':\n  Duration: 00:01:02.50, start: 0.000000, bitrate: 9000 kb/s\n  Stream #0:0[0x1](und): Video: hevc (Main) (hvc1 / 0x31637668), yuv420p(tv, bt709), 3840x2160, 8000 kb/s, 29.97 fps, 29.97 tbr, 600 tbn (default)\n    Side data:\n      displaymatrix: rotation of -90.00 degrees\n  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp, 128 kb/s (default)`;
+  const parsed = AE.parseProbe(probeText);
+  assert.deepEqual([parsed.duration, parsed.width, parsed.height, parsed.fps, parsed.rotation, parsed.hasAudio, parsed.videoCodec], [62.5, 3840, 2160, 29.97, 270, true, 'hevc']);
+  assert.deepEqual(AE.outputSize(parsed, 'original'), { width: 1080, height: 1920 }, 'rotated phone footage stays vertical');
+  assert.ok(AE.partSecondsFor(parsed) <= 4, '4K HEVC renders in small parts');
+  assert.equal(parsed.hdr, false);
+  const hdrProbe = AE.parseProbe(probeText.replace('yuv420p(tv, bt709)', 'yuv420p10le(tv, bt2020nc/bt2020/arib-std-b67, progressive)'));
+  assert.equal(hdrProbe.hdr, true, 'HLG phone footage is detected');
+  assert.ok(AE.partSecondsFor(hdrProbe) < AE.partSecondsFor(parsed) + 1e-9);
+  assert.deepEqual(AE.parseSilences('[silencedetect @ 0x1] silence_start: 1.5\n[silencedetect @ 0x1] silence_end: 3.25 | silence_duration: 1.75'), [{ s: 1.5, e: 3.25 }]);
+  assert.equal(AE.parseLoudness('  Integrated loudness:\n    I:         -19.4 LUFS\n'), -19.4);
+
+  // ---- real render (tiny, fast)
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'omnipulse-ae-test-'));
+  try {
+    const src = path.join(work, 'src.mp4');
+    const vol = long.map((x) => `between(t,${x.s.toFixed(2)},${x.e.toFixed(2)})`).join('+');
+    const made = await AE.runFfmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', `testsrc2=s=288x512:r=30:d=${analysis.probe.duration.toFixed(2)}`,
+      '-f', 'lavfi', '-i', `aevalsrc='0.3*sin(2*PI*200*t)*gt(${vol},0)':s=48000:d=${analysis.probe.duration.toFixed(2)}`, '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', src], 60000);
+    assert.equal(made.code, 0, made.stderr);
+    const realProbe = await AE.probeMedia(src);
+    assert.ok(realProbe.hasAudio && realProbe.width === 288);
+    const an = await AE.analyzeMedia(src, realProbe, work);
+    assert.ok(an.speechFile && an.color && an.silences.length > 0);
+    const small = AE.planAutoEdit({ jobId: 'abcdef0123456789abcd', assetId: 'med_1', analysis: { ...analysis, probe: realProbe, silences: an.silences, color: an.color, loudnessI: an.loudnessI }, settings: { ...AE.DEFAULT_AE_SETTINGS, format: '1:1' }, direction, partSeconds: 3 });
+    const tiny = AE.sanitizePlan({ ...JSON.parse(JSON.stringify(small)), width: 240, height: 240 });
+    const files = [];
+    for (let i = 0; i < tiny.parts.length; i++) files.push((await AE.renderPart(tiny, i, src, work, path.resolve('server/assets/fonts'), 60000)).file);
+    const out = path.join(work, 'final.mp4');
+    // Parts are joined straight from (signed) HTTPS URLs in production: serve them over HTTP here.
+    const http = await import('node:http');
+    const { createReadStream } = await import('node:fs');
+    const server = http.createServer((req, res) => { const f = path.join(work, path.basename(req.url || '')); createReadStream(f).on('error', () => { res.statusCode = 404; res.end(); }).pipe(res); });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const port = server.address().port;
+    try { await AE.concatParts(files.map((f) => `http://127.0.0.1:${port}/${path.basename(f)}`), out, work, 'Test'); }
+    finally { server.close(); }
+    const final = await AE.probeMedia(out);
+    assert.ok(Math.abs(final.duration - tiny.frames / 30) < 0.08, `final length ${final.duration} matches the plan ${tiny.frames / 30}`);
+    assert.ok(final.hasAudio && final.width === 240 && final.height === 240);
+    // HDR source: tone-mapped render still produces the exact frame count.
+    const hdrSrc = path.join(work, 'hdr.mp4');
+    const hdrMade = await AE.runFfmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=192x320:r=30:d=3', '-f', 'lavfi', '-i', 'sine=f=300:d=3', '-pix_fmt', 'yuv420p10le', '-c:v', 'libx265', '-x265-params', 'log-level=error', '-color_primaries', 'bt2020', '-color_trc', 'arib-std-b67', '-colorspace', 'bt2020nc', '-c:a', 'aac', '-shortest', hdrSrc], 60000);
+    assert.equal(hdrMade.code, 0, hdrMade.stderr);
+    const hdrInfo = await AE.probeMedia(hdrSrc);
+    assert.equal(hdrInfo.hdr, true);
+    const hdrPlan = AE.sanitizePlan({ ...JSON.parse(JSON.stringify(AE.planAutoEdit({ jobId: 'abcdef0123456789abcd', assetId: 'med_1', analysis: { probe: hdrInfo, words: [], silences: [], loudnessI: null, color: null, language: '', text: '' }, settings: AE.DEFAULT_AE_SETTINGS, direction: AE.fallbackDirection([]), partSeconds: 3 }))), width: 192, height: 320 });
+    const hdrOut = await AE.renderPart(hdrPlan, 0, hdrSrc, work, path.resolve('server/assets/fonts'), 60000);
+    const hdrRendered = await AE.probeMedia(hdrOut.file);
+    assert.ok(Math.abs(hdrRendered.duration - hdrOut.frames / 30) < 0.08 && !hdrRendered.hdr, 'HDR footage renders to SDR with the planned length');
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+  console.log('Auto-Edit planning, guards, subtitles and render tests passed.');
+} finally {
+  await AE.cleanup();
+}
