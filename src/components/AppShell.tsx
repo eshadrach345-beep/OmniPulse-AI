@@ -186,7 +186,7 @@ export const AppShell: React.FC<ShellProps> = ({
               {activeTab !== 'auto-edit' && <button type="button" onClick={() => go('auto-edit')} className="hidden lg:inline-flex ui-btn ui-btn-signal ui-btn-sm"><Wand2 />Auto-Edit a video</button>}
               <div className="relative" ref={accountRef}>
                 <button type="button" onClick={() => setAccountOpen((v) => !v)} aria-haspopup="menu" aria-expanded={accountOpen} aria-label="Account menu" title={`${currentUser.name} (${currentUser.email})`}
-                  className="grid h-9 w-9 place-items-center rounded-full bg-gradient-to-br from-violet-500/40 to-orange-400/30 text-[12px] font-bold text-white ring-1 ring-white/15 hover:ring-white/30">{initials}</button>
+                  className="grid grid-cols-1 h-9 w-9 place-items-center rounded-full bg-gradient-to-br from-violet-500/40 to-orange-400/30 text-[12px] font-bold text-white ring-1 ring-white/15 hover:ring-white/30">{initials}</button>
                 {accountOpen && (
                   <div role="menu" className="absolute right-0 top-11 z-50 w-64 overflow-hidden rounded-2xl border border-white/10 bg-[#141418] p-1.5 shadow-2xl shadow-black/60">
                     <div className="px-3 py-2.5">
@@ -241,7 +241,7 @@ export const AppShell: React.FC<ShellProps> = ({
               {sheet.items.map((item) => (
                 <button key={item.id} type="button" role="menuitem" onClick={() => go(item.id)} aria-current={activeTab === item.id ? 'page' : undefined}
                   className={`flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left transition-colors ${activeTab === item.id ? 'bg-violet-500/15' : 'hover:bg-white/[.04]'}`}>
-                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-white/10 bg-white/[.04]"><item.icon className="h-5 w-5 text-violet-200" /></span>
+                  <span className="grid grid-cols-1 h-10 w-10 shrink-0 place-items-center rounded-xl border border-white/10 bg-white/[.04]"><item.icon className="h-5 w-5 text-violet-200" /></span>
                   <span className="min-w-0 flex-1"><span className="flex items-center gap-2 text-sm font-semibold text-white">{item.label}{item.badge && <span className="ui-new">{item.badge}</span>}</span><span className="block truncate text-xs text-slate-400">{item.blurb}</span></span>
                 </button>
               ))}

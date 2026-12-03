@@ -85,7 +85,7 @@ export const Landing: React.FC<{ onGetStarted: (mode: 'signup' | 'signin') => vo
         <div className="mx-auto flex h-[68px] max-w-[1320px] items-center justify-between gap-4 px-4 sm:px-7">
           <a href="#top" className="flex shrink-0 items-center gap-2.5">
             <img src="/omnipulse-mark.svg" alt="" className="h-9 w-9 rounded-xl shadow-lg shadow-violet-500/20" />
-            <span className="text-[16px] font-semibold tracking-tight">OmniPulse <span className="ui-grad-text">AI</span></span>
+            <span className="hidden text-[16px] font-semibold tracking-tight min-[420px]:inline">OmniPulse <span className="ui-grad-text">AI</span></span>
           </a>
           <nav className="hidden items-center gap-7 text-[13.5px] font-medium text-slate-300 md:flex" aria-label="Main navigation">
             <a href="#auto-edit" className="hover:text-white">Auto-Edit</a>
@@ -96,7 +96,7 @@ export const Landing: React.FC<{ onGetStarted: (mode: 'signup' | 'signin') => vo
           </nav>
           <div className="flex shrink-0 items-center gap-2">
             <button onClick={() => onGetStarted('signin')} className="ui-btn ui-btn-ghost ui-btn-sm">Sign in</button>
-            <button onClick={() => onGetStarted('signup')} className="ui-btn ui-btn-primary ui-btn-sm">Start creating<ArrowUpRight /></button>
+            <button onClick={() => onGetStarted('signup')} className="ui-btn ui-btn-primary ui-btn-sm"><span className="sm:hidden">Start free</span><span className="hidden sm:inline">Start creating</span><ArrowUpRight className="hidden sm:block" /></button>
           </div>
         </div>
       </header>
@@ -105,7 +105,7 @@ export const Landing: React.FC<{ onGetStarted: (mode: 'signup' | 'signin') => vo
         {/* Hero */}
         <section className="relative isolate overflow-hidden">
           <div className="lp-glow lp-glow-a" /><div className="lp-glow lp-glow-b" /><div className="lp-grid" />
-          <div className="relative mx-auto grid max-w-[1320px] items-center gap-14 px-4 pb-20 pt-14 sm:px-7 sm:pt-20 lg:grid-cols-[1.05fr_.95fr] lg:pb-28">
+          <div className="relative mx-auto grid grid-cols-1 max-w-[1320px] items-center gap-14 px-4 pb-20 pt-14 sm:px-7 sm:pt-20 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,.95fr)] lg:pb-28">
             <div className="max-w-[640px] ui-rise">
               <span className="ui-chip ui-chip-signal"><Wand2 />New · Auto-Edit</span>
               <h1 className="mt-6 text-[46px] font-semibold leading-[.98] tracking-[-.045em] sm:text-[64px] xl:text-[76px]">
@@ -164,10 +164,10 @@ export const Landing: React.FC<{ onGetStarted: (mode: 'signup' | 'signin') => vo
             <h2 className="mt-4 text-[34px] font-semibold leading-[1.06] tracking-[-.03em] sm:text-[48px]">The editor that <span className="ui-serif ui-grad-text">listens first.</span></h2>
             <p className="mt-5 max-w-2xl text-[16px] leading-relaxed text-slate-400">Most auto-editors just chop silence. OmniPulse reads what your video is trying to say, then edits for that — so the hook, the cuts and the suspense all serve the message.</p>
           </div>
-          <div className="mt-12 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="mt-12 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {AUTO_EDIT_STEPS.map((s, i) => (
               <article key={s.title} className="ui-card ui-card-interactive p-6">
-                <div className="flex items-center justify-between"><span className="grid h-11 w-11 place-items-center rounded-xl border border-white/10 bg-white/[.04]"><s.icon className="h-5 w-5 text-violet-200" /></span><span className="font-mono text-[11px] text-slate-600">0{i + 1}</span></div>
+                <div className="flex items-center justify-between"><span className="grid grid-cols-1 h-11 w-11 place-items-center rounded-xl border border-white/10 bg-white/[.04]"><s.icon className="h-5 w-5 text-violet-200" /></span><span className="font-mono text-[11px] text-slate-600">0{i + 1}</span></div>
                 <h3 className="mt-6 text-[18px] font-semibold text-white">{s.title}</h3>
                 <p className="mt-2 text-[14px] leading-relaxed text-slate-400">{s.text}</p>
               </article>
@@ -175,7 +175,7 @@ export const Landing: React.FC<{ onGetStarted: (mode: 'signup' | 'signin') => vo
           </div>
           <div className="mt-6 ui-card flex flex-col gap-5 p-6 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-4">
-              <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-amber-300 text-black"><SlidersHorizontal className="h-5 w-5" /></span>
+              <span className="grid grid-cols-1 h-11 w-11 shrink-0 place-items-center rounded-xl bg-amber-300 text-black"><SlidersHorizontal className="h-5 w-5" /></span>
               <div><p className="text-[16px] font-semibold text-white">You stay the director.</p><p className="mt-1 text-[14px] text-slate-400">Preview the edit live, rewrite the hook, drop a callout, switch the look, change the pace — then render. Want more control? Open the result in the Timeline Editor.</p></div>
             </div>
             <button onClick={() => onGetStarted('signup')} className="ui-btn ui-btn-signal shrink-0"><Wand2 />Try Auto-Edit</button>
@@ -191,14 +191,14 @@ export const Landing: React.FC<{ onGetStarted: (mode: 'signup' | 'signin') => vo
                 {USE_CASES.map((u) => <button key={u.id} type="button" role="tab" aria-selected={useCase === u.id} aria-pressed={useCase === u.id} onClick={() => setUseCase(u.id)}>{u.label}</button>)}
               </div>
             </div>
-            <div key={uc.id} className="mt-10 grid gap-6 lg:grid-cols-[1fr_1fr] ui-rise">
+            <div key={uc.id} className="mt-10 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] ui-rise">
               <div className="ui-hero p-7 sm:p-9">
                 <uc.icon className="h-7 w-7 text-violet-200" />
                 <h3 className="mt-6 text-[28px] font-semibold leading-tight text-white sm:text-[34px]">{uc.title}</h3>
                 <p className="mt-3 text-[15px] leading-relaxed text-slate-300">{uc.text}</p>
                 <button onClick={() => onGetStarted('signup')} className="mt-7 ui-btn ui-btn-primary">Start as a {uc.label.toLowerCase().replace(/s$/, '').replace(' & team', '')}<ArrowRight /></button>
               </div>
-              <ul className="grid gap-3">
+              <ul className="grid grid-cols-1 gap-3">
                 {uc.points.map((p) => <li key={p} className="ui-card flex items-start gap-3 p-5 text-[15px] text-slate-200"><Check className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />{p}</li>)}
               </ul>
             </div>
@@ -208,16 +208,16 @@ export const Landing: React.FC<{ onGetStarted: (mode: 'signup' | 'signin') => vo
         {/* The studio */}
         <section id="studio" className="mx-auto max-w-[1320px] scroll-mt-20 px-4 py-20 sm:px-7 sm:py-28">
           <div className="max-w-3xl"><p className="ui-eyebrow">The studio</p><h2 className="mt-4 text-[34px] font-semibold leading-[1.06] tracking-[-.03em] sm:text-[48px]">Four rooms. <span className="ui-serif ui-grad-text">Nothing duplicated.</span></h2><p className="mt-5 text-[16px] leading-relaxed text-slate-400">Instead of juggling an editing app, a captions app, a trends tool, a writing assistant and a scheduler, every step lives in one place — each tool exactly where you'd look for it.</p></div>
-          <div className="mt-12 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-12 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {ROOMS.map((r) => (
               <div key={r.name} className="ui-card p-6">
-                <span className="grid h-11 w-11 place-items-center rounded-xl bg-gradient-to-br from-violet-500/30 to-orange-400/20 ring-1 ring-white/10"><r.icon className="h-5 w-5 text-white" /></span>
+                <span className="grid grid-cols-1 h-11 w-11 place-items-center rounded-xl bg-gradient-to-br from-violet-500/30 to-orange-400/20 ring-1 ring-white/10"><r.icon className="h-5 w-5 text-white" /></span>
                 <h3 className="mt-5 text-[20px] font-semibold text-white">{r.name}</h3>
                 <ul className="mt-3 space-y-2 text-[14px] text-slate-300">{r.tools.map((t) => <li key={t} className="flex items-center gap-2"><span className="h-1 w-1 rounded-full bg-violet-300" />{t}</li>)}</ul>
               </div>
             ))}
           </div>
-          <div className="mt-4 grid gap-4 sm:grid-cols-3">
+          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
             {[{ icon: Radar, t: 'Trend-aware', d: 'Ideas and hashtags grounded in what is moving in your niche now.' }, { icon: Split, t: 'Test, don’t guess', d: 'Publish two hooks and keep the winner.' }, { icon: ShieldCheck, t: 'Private by default', d: 'Your uploads stay in your own private storage. Passwords are never shared with us.' }].map((x) => (
               <div key={x.t} className="ui-well flex items-start gap-3 p-5"><x.icon className="mt-0.5 h-5 w-5 shrink-0 text-violet-200" /><div><p className="text-[15px] font-semibold text-white">{x.t}</p><p className="mt-1 text-[13.5px] text-slate-400">{x.d}</p></div></div>
             ))}
@@ -227,7 +227,7 @@ export const Landing: React.FC<{ onGetStarted: (mode: 'signup' | 'signin') => vo
         {SHOWCASE.length > 0 && (
           <section id="showcase" className="mx-auto max-w-[1320px] px-4 pb-20 sm:px-7 sm:pb-28">
             <div className="flex flex-wrap items-end justify-between gap-4"><div><p className="ui-eyebrow">Showcase</p><h2 className="mt-3 text-[34px] font-semibold tracking-[-.03em]">Made with OmniPulse.</h2></div></div>
-            <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{SHOWCASE.map((item) => <figure key={item.src} className="ui-card overflow-hidden"><video className="aspect-[9/14] w-full bg-black object-cover" src={item.src} poster={item.poster} controls playsInline preload="none" aria-label={item.title} /><figcaption className="flex items-center justify-between gap-2 p-4"><span className="text-sm font-semibold text-white">{item.title}</span><span className="ui-chip">{item.tag}</span></figcaption></figure>)}</div>
+            <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">{SHOWCASE.map((item) => <figure key={item.src} className="ui-card overflow-hidden"><video className="aspect-[9/14] w-full bg-black object-cover" src={item.src} poster={item.poster} controls playsInline preload="none" aria-label={item.title} /><figcaption className="flex items-center justify-between gap-2 p-4"><span className="text-sm font-semibold text-white">{item.title}</span><span className="ui-chip">{item.tag}</span></figcaption></figure>)}</div>
           </section>
         )}
 
@@ -237,7 +237,7 @@ export const Landing: React.FC<{ onGetStarted: (mode: 'signup' | 'signin') => vo
             <div><p className="ui-eyebrow">Plans</p><h2 className="mt-3 text-[34px] font-semibold tracking-[-.03em] sm:text-[44px]">Pick your <span className="ui-serif ui-grad-text">studio size.</span></h2></div>
             <div className="ui-seg">{[false, true].map((value) => <button key={String(value)} type="button" onClick={() => setAnnual(value)} aria-pressed={annual === value}>{value ? `Yearly${saving > 0 ? ` · save ${saving}%` : ''}` : 'Monthly'}</button>)}</div>
           </div>
-          <div className="grid items-stretch gap-4 md:grid-cols-3">
+          <div className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-3">
             {plans.map((plan) => {
               const featured = plan.id === 'pro';
               return (

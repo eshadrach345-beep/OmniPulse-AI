@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle, ArrowLeft, AudioLines, BookOpenText, Captions, Check, CheckCircle2, ChevronDown, Clapperboard, CloudUpload, Copy, Download, Eye, Film, Flame,
-  Gauge, Loader2, MessageSquareQuote, Mic, Palette, Play, RefreshCw, Repeat2, Scissors, Send, Sparkles, SlidersHorizontal, Sun, Type, Wand2, X, Zap,
+  AlertCircle, AlertTriangle, ArrowLeft, AudioLines, BookOpenText, Captions, Check, CheckCircle2, ChevronDown, Clapperboard, Clock3, CloudUpload, Copy, Download, Eye, Film, Flame,
+  History, Loader2, MessageSquareQuote, Mic, Palette, Play, RefreshCw, Repeat2, Scissors, Send, Sparkles, SlidersHorizontal, Sun, Type, Wand2, X, Zap,
 } from 'lucide-react';
 import { ApiError } from '../services/api';
 import { MediaAsset, VIDEO_ACCEPT, listMedia, mediaUrl, prettySize, uploadMediaFile } from '../services/media';
 import {
-  AeAnalysis, AeDirection, AePlan, AeSettings, AnalyzeResult, AutoEditApi, DEFAULT_SETTINGS, FinishResult, FPS, RenderProgress,
-  captionLines, fmtTime, renderAllParts, segmentTable,
+  AeAnalysis, AeDirection, AeJobSummary, AePlan, AeSettings, AnalyzeResult, AutoEditApi, DEFAULT_SETTINGS, FinishResult, FPS, RenderProgress,
+  captionLines, fmtTime, followRender, segmentTable,
 } from '../services/autoEdit';
 import { GeneratedVideo, PlatformId, SocialAccount } from '../types';
 
@@ -28,6 +28,14 @@ interface Props {
 const PLATFORMS = ['TikTok, Reels & Shorts', 'YouTube', 'Instagram feed', 'LinkedIn', 'Podcast clip', 'Course or tutorial', 'Film or trailer'];
 const LANGUAGES: [string, string][] = [['', 'Detect automatically'], ['en', 'English'], ['es', 'Spanish'], ['fr', 'French'], ['pt', 'Portuguese'], ['de', 'German'], ['it', 'Italian'], ['hi', 'Hindi'], ['ar', 'Arabic'], ['yo', 'Yoruba'], ['ha', 'Hausa'], ['sw', 'Swahili']];
 const ACCENTS = ['#FFD84D', '#7CFFB2', '#FF6B9A', '#6FD3FF', '#FF8A3D', '#C7A6FF', '#FFFFFF'];
+
+/** For a video that is already an OmniPulse edit: clean it up without burning a second set of captions and titles on top. */
+const LIGHT_TOUCH: Partial<AeSettings> = { captions: 'off', hookTitle: false, keyPoints: false, cta: false, suspense: false, progressBar: false, soundFx: false, emphasisZoom: false };
+
+// The edit being worked on is remembered in this browser so leaving the page never loses it.
+const ACTIVE_KEY = 'omnipulse.autoEdit.active';
+const rememberActive = (id: string | null) => { try { if (id) localStorage.setItem(ACTIVE_KEY, id); else localStorage.removeItem(ACTIVE_KEY); } catch { /* storage unavailable */ } };
+const readActive = () => { try { return localStorage.getItem(ACTIVE_KEY) || ''; } catch { return ''; } };
 
 const RECIPES: { id: string; name: string; hint: string; icon: React.ElementType; settings: Partial<AeSettings> }[] = [
   { id: 'viral', name: 'Viral short', hint: 'Snappy cuts, pop captions, suspense', icon: Flame, settings: { pace: 'snappy', captions: 'pop', suspense: true, hookTitle: true, keyPoints: true, soundFx: true, emphasisZoom: true, punchIns: true, look: 'vibrant', progressBar: true } },
@@ -58,7 +66,10 @@ export const AutoEditStudio: React.FC<Props> = ({ initialAssetId, onConsumeIniti
   const [progress, setProgress] = useState<RenderProgress | null>(null);
   const [phase, setPhase] = useState('');
   const [result, setResult] = useState<FinishResult | null>(null);
+  const [recent, setRecent] = useState<AeJobSummary[] | null>(null);
+  const [resuming, setResuming] = useState('');
   const cancelRef = useRef({ cancelled: false });
+  const triedResume = useRef(false);
 
   const refreshAssets = useCallback(async () => {
     try {
@@ -67,12 +78,16 @@ export const AutoEditStudio: React.FC<Props> = ({ initialAssetId, onConsumeIniti
       return list;
     } catch (e) { setAssets([]); setError(e instanceof Error ? e.message : 'Could not load your videos.'); return []; }
   }, []);
+  const refreshRecent = useCallback(async () => {
+    try { const r = await AutoEditApi.jobs(); setRecent(r.jobs); return r.jobs; } catch { setRecent([]); return []; }
+  }, []);
   useEffect(() => { void refreshAssets(); }, [refreshAssets]);
   useEffect(() => {
     if (!initialAssetId || !assets) return;
     const found = assets.find((a) => a.id === initialAssetId);
-    if (found) { setSelected(found); setStage('pick'); }
+    if (found) { selectAsset(found); setStage('pick'); }
     onConsumeInitialAsset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialAssetId, assets, onConsumeInitialAsset]);
 
   const setStep = (k: 'read' | 'listen' | 'direct', state: StepState, detail = '') => setSteps((prev) => ({ ...prev, [k]: { state, detail } }));
@@ -85,10 +100,17 @@ export const AutoEditStudio: React.FC<Props> = ({ initialAssetId, onConsumeIniti
       const asset = await uploadMediaFile(file, (pct) => setUpload({ pct, name: file.name }));
       const list = await refreshAssets();
       const pick = asset || list.find((a) => a.name === file.name) || null;
-      if (pick) setSelected(pick);
+      if (pick) selectAsset(pick);
       else onNotify('Upload finished. It will appear in your videos in a moment.');
     } catch (e) { setError(e instanceof Error ? e.message : 'Upload failed.'); }
     finally { setUpload(null); }
+  };
+
+  const [lightTouch, setLightTouch] = useState(false);
+  const selectAsset = (a: MediaAsset) => {
+    setSelected(a);
+    if (a.edited) { setSettings((s) => ({ ...s, ...LIGHT_TOUCH })); setRecipe('custom'); setLightTouch(true); }
+    else if (lightTouch) { setSettings(DEFAULT_SETTINGS); setRecipe('custom'); setLightTouch(false); }
   };
 
   const applyRecipe = (id: string) => {
@@ -106,6 +128,7 @@ export const AutoEditStudio: React.FC<Props> = ({ initialAssetId, onConsumeIniti
     try {
       jobData = await AutoEditApi.analyze(selected.id);
       setJob(jobData);
+      rememberActive(jobData.jobId);
       const p = jobData.probe;
       const rotated = p.rotation % 180 === 90;
       setStep('read', 'done', `${fmtTime(p.duration)} · ${rotated ? p.height : p.width}×${rotated ? p.width : p.height} · ${Math.round(p.fps)} fps${p.hasAudio ? '' : ' · no sound'}`);
@@ -163,31 +186,104 @@ export const AutoEditStudio: React.FC<Props> = ({ initialAssetId, onConsumeIniti
     replan(settings, next);
   };
 
-  // ---------------------------------------------------------------- render
-  const render = async () => {
-    if (!plan) return;
-    cancelRef.current = { cancelled: false };
-    setStage('rendering'); setError(''); setPhase('Rendering in parallel on OmniPulse servers');
+  // ---------------------------------------------------------------- render (runs on the server; this page only follows and helps)
+  const follow = useCallback(async (jobId: string) => {
+    const signal = { cancelled: false };
+    cancelRef.current = signal;
+    setStage('rendering'); setError(''); setProgress(null); setPhase('Starting the render on OmniPulse servers…');
     try {
-      const finalPlan = await renderAllParts(plan, setProgress, cancelRef.current);
-      setPhase('Joining the parts and mastering the sound');
-      const title = (direction?.titleOptions[0] || direction?.hookTitle || selected?.name || 'Auto-Edit').replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 90);
-      const done = await AutoEditApi.finish(finalPlan, title);
-      setResult(done); setStage('done');
-      onNotify('Your edit is ready and saved to your Media Library.');
+      const final = await followRender(jobId, (j, p) => {
+        setProgress(p);
+        setPhase(j.status === 'joining' ? 'Joining the parts and mastering the sound…' : 'Rendering on OmniPulse servers. You can leave this page: it keeps going.');
+      }, signal);
+      if (signal.cancelled) return;
+      if (final.status === 'done' && final.result) {
+        setResult(final.result); setStage('done');
+        onNotify('Your edit is ready and saved to your Media Library.');
+        void refreshAssets(); void refreshRecent();
+      } else if (final.status === 'failed') setError(final.error || 'Rendering failed. Press Render again.');
+      else setStage('review');
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'CANCELLED') { setStage('review'); return; }
-      setError(e instanceof Error ? e.message : 'Rendering failed.');
+      if (signal.cancelled || (e instanceof ApiError && e.code === 'CANCELLED')) return;
+      setError(e instanceof Error ? e.message : 'Lost track of the render. Refresh the page: it is still running on the server.');
     }
+  }, [onNotify, refreshAssets, refreshRecent]);
+
+  const render = async () => {
+    if (!plan || !job) return;
+    cancelRef.current.cancelled = true;
+    setStage('rendering'); setError(''); setProgress(null); setPhase('Starting the render on OmniPulse servers…');
+    try {
+      const title = (direction?.titleOptions[0] || direction?.hookTitle || selected?.name || 'Auto-Edit').replace(/[\\/:*?"<>|]+/g, ' ').slice(0, 90);
+      await AutoEditApi.renderStart(plan, title, true);
+      rememberActive(job.jobId);
+      void follow(job.jobId);
+    } catch (e) { setError(e instanceof Error ? e.message : 'The render could not start.'); }
   };
 
-  const reset = () => { setStage('pick'); setPlan(null); setDirection(null); setJob(null); setAnalysis(null); setResult(null); setProgress(null); setSourceUrl(''); setError(''); };
+  const cancelRender = async () => {
+    cancelRef.current.cancelled = true;
+    setStage('review');
+    if (job) await AutoEditApi.cancel(job.jobId).catch(() => undefined);
+    void refreshRecent();
+  };
+
+  /** Reopens a saved edit exactly where it was left: the plan, the AI's direction, a running render or the finished video. */
+  const resume = useCallback(async (jobId: string, quiet = false) => {
+    setResuming(jobId); setError('');
+    try {
+      const { job: saved, analysis: a, state } = await AutoEditApi.session(jobId);
+      if (saved.status === 'cancelled' || !a?.probe?.duration) { if (!quiet) onNotify('This edit can no longer be reopened. Start it again from the original video.'); rememberActive(null); return; }
+      const list = assets || (await refreshAssets());
+      const asset = list.find((x) => x.id === saved.assetId) || { id: saved.assetId, name: saved.sourceName, contentType: 'video/mp4', size: 0, createdAt: saved.createdAt };
+      const restored: AnalyzeResult = { jobId: saved.id, assetId: saved.assetId, name: saved.sourceName, probe: a.probe, silences: a.silences || [], loudnessI: a.loudnessI ?? null, color: a.color, speech: true, transcriptionAvailable: true, partSeconds: a.partSeconds || 0, edited: !!(asset as MediaAsset).edited };
+      const restoredAnalysis: AeAnalysis = { probe: a.probe, silences: a.silences || [], loudnessI: a.loudnessI ?? null, color: a.color, words: a.words || [], language: a.language || '', text: a.text || '' };
+      const nextSettings = { ...DEFAULT_SETTINGS, ...(state?.settings || {}) };
+      const nextGoal = state?.goal ?? goal, nextPlatform = state?.platform || platform;
+      const r = await AutoEditApi.plan({ jobId: saved.id, assetId: saved.assetId, analysis: restoredAnalysis, settings: nextSettings, direction: state?.direction ?? null, goal: nextGoal, platform: nextPlatform, partSeconds: restored.partSeconds || undefined });
+      setSelected(asset as MediaAsset); setJob(restored); setAnalysis(restoredAnalysis); setSettings(nextSettings); setRecipe('custom'); setGoal(nextGoal); setPlatform(nextPlatform);
+      setPlan(r.plan); setDirection(r.plan.direction); setAiNote(state?.aiNote || r.aiNote); setResult(null);
+      setSteps({ read: { state: 'done', detail: '' }, listen: { state: 'done', detail: '' }, direct: { state: 'done', detail: '' } });
+      mediaUrl(saved.assetId).then(setSourceUrl).catch(() => setSourceUrl(''));
+      rememberActive(saved.id);
+      if (saved.status === 'rendering' || saved.status === 'joining') void follow(saved.id);
+      else if (saved.status === 'done' && saved.result) { setResult(saved.result); setStage('done'); }
+      else if (saved.status === 'failed') { setStage('rendering'); setProgress(null); setError(saved.error || 'The last render stopped. Press Render again.'); }
+      else setStage('review');
+    } catch (e) {
+      if (!quiet) onNotify(e instanceof Error ? e.message : 'Could not reopen this edit.');
+      if (e instanceof ApiError && e.status === 404) rememberActive(null);
+    } finally { setResuming(''); }
+  }, [assets, refreshAssets, goal, platform, follow, onNotify]);
+
+  // Coming back to the page: reopen the edit that was open, or a render that is still running.
+  useEffect(() => {
+    if (triedResume.current || !assets || initialAssetId) return;
+    triedResume.current = true;
+    void (async () => {
+      const jobs = await refreshRecent();
+      const active = readActive();
+      const running = jobs.find((j) => (j.status === 'rendering' || j.status === 'joining') && Date.now() - new Date(j.updatedAt).getTime() < 15 * 60_000);
+      const target = active && jobs.some((j) => j.id === active && Date.now() - new Date(j.updatedAt).getTime() < 6 * 3600_000) ? active : running?.id || '';
+      if (target) await resume(target, true);
+    })();
+  }, [assets, initialAssetId, refreshRecent, resume]);
+  useEffect(() => () => { cancelRef.current.cancelled = true; }, []);
+
+  const reset = () => {
+    cancelRef.current.cancelled = true;
+    rememberActive(null);
+    setStage('pick'); setPlan(null); setDirection(null); setJob(null); setAnalysis(null); setResult(null); setProgress(null); setSourceUrl(''); setError('');
+    void refreshRecent();
+  };
 
   return (
     <div className="space-y-6">
       {stage === 'pick' && (
         <PickStage
-          assets={assets} selected={selected} onSelect={setSelected} upload={upload} onFiles={onFiles}
+          assets={assets} selected={selected} onSelect={selectAsset} upload={upload} onFiles={onFiles}
+          recent={recent} resuming={resuming} onResume={(id) => void resume(id)} lightTouch={lightTouch && !!selected?.edited}
+          onFullEdit={() => { setSettings(DEFAULT_SETTINGS); setLightTouch(false); }}
           goal={goal} setGoal={setGoal} platform={platform} setPlatform={setPlatform} language={language} setLanguage={setLanguage}
           recipe={recipe} applyRecipe={applyRecipe} settings={settings} setSettings={(s) => { setSettings(s); setRecipe('custom'); }}
           error={error} onStart={start}
@@ -197,12 +293,15 @@ export const AutoEditStudio: React.FC<Props> = ({ initialAssetId, onConsumeIniti
       {stage === 'review' && plan && direction && analysis && (
         <ReviewStage
           plan={plan} direction={direction} analysis={analysis} settings={settings} sourceUrl={sourceUrl} aiNote={aiNote} replanning={replanning} name={selected?.name || ''}
+          edited={!!(job?.edited || selected?.edited)}
           onSettings={updateSettings} onDirection={updateDirection} onReread={() => replan(settings, null, true)} onRender={render} onBack={reset}
           recipe={recipe} applyRecipe={(id) => { const r = RECIPES.find((x) => x.id === id); const next = { ...settings, ...(r?.settings || {}) }; setSettings(next); setRecipe(id); replan(next, direction); }}
         />
       )}
       {stage === 'rendering' && plan && (
-        <RenderStage plan={plan} progress={progress} phase={phase} error={error} onRetry={render} onCancel={() => { cancelRef.current.cancelled = true; setStage('review'); }} />
+        <RenderStage plan={plan} progress={progress} phase={phase} error={error} onRetry={render}
+          onCancel={() => void cancelRender()} onBack={() => { cancelRef.current.cancelled = true; setError(''); setStage('review'); }}
+          onLeave={() => { cancelRef.current.cancelled = true; rememberActive(null); setStage('pick'); setPlan(null); setJob(null); void refreshRecent(); }} />
       )}
       {stage === 'done' && result && plan && direction && analysis && (
         <DoneStage
@@ -219,6 +318,7 @@ const PickStage: React.FC<{
   assets: MediaAsset[] | null; selected: MediaAsset | null; onSelect: (a: MediaAsset) => void; upload: { pct: number; name: string } | null; onFiles: (f: File[]) => void;
   goal: string; setGoal: (v: string) => void; platform: string; setPlatform: (v: string) => void; language: string; setLanguage: (v: string) => void;
   recipe: string; applyRecipe: (id: string) => void; settings: AeSettings; setSettings: (s: AeSettings) => void; error: string; onStart: () => void;
+  recent: AeJobSummary[] | null; resuming: string; onResume: (id: string) => void; lightTouch: boolean; onFullEdit: () => void;
 }> = (p) => {
   const input = useRef<HTMLInputElement>(null);
   const [drag, setDrag] = useState(false);
@@ -227,7 +327,7 @@ const PickStage: React.FC<{
   return (
     <>
       <section className="ui-hero p-6 sm:p-9 ui-rise">
-        <div className="grid gap-8 lg:grid-cols-[1.15fr_.85fr] lg:items-center">
+        <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,.85fr)] lg:items-center">
           <div>
             <span className="ui-chip ui-chip-signal"><Wand2 />Auto-Edit</span>
             <h1 className="mt-4 text-[34px] sm:text-[48px] font-semibold leading-[1.02] text-white">Shoot it. Drop it.<br /><span className="ui-serif ui-grad-text">We'll cut it like a pro.</span></h1>
@@ -252,7 +352,7 @@ const PickStage: React.FC<{
               </div>
             ) : (
               <>
-                <span className="grid h-14 w-14 place-items-center rounded-2xl border border-amber-200/25 bg-amber-200/10"><CloudUpload className="h-7 w-7 text-amber-200" /></span>
+                <span className="grid grid-cols-1 h-14 w-14 place-items-center rounded-2xl border border-amber-200/25 bg-amber-200/10"><CloudUpload className="h-7 w-7 text-amber-200" /></span>
                 <p className="mt-4 text-base font-semibold text-white">Drop your raw video</p>
                 <p className="mt-1 text-sm text-slate-400">MP4, MOV, WebM or MKV · up to 8 minutes</p>
                 <button type="button" onClick={() => input.current?.click()} className="mt-4 ui-btn ui-btn-signal"><CloudUpload />Choose a video</button>
@@ -263,7 +363,7 @@ const PickStage: React.FC<{
         </div>
       </section>
 
-      <section className="grid gap-6 lg:grid-cols-[1.1fr_.9fr]">
+      <section className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,.9fr)]">
         <div className="ui-card p-5 sm:p-6 ui-rise ui-rise-2">
           <div className="mb-4 flex items-end justify-between gap-3">
             <div><p className="ui-eyebrow">Step 1</p><h2 className="mt-1.5 text-lg font-semibold text-white">Choose the footage</h2></div>
@@ -272,14 +372,14 @@ const PickStage: React.FC<{
           {p.assets === null ? (
             <div className="space-y-2">{[0, 1, 2].map((i) => <div key={i} className="h-14 animate-pulse rounded-xl bg-white/[.03]" />)}</div>
           ) : p.assets.length ? (
-            <div className="grid gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {visible.map((a) => {
                 const on = p.selected?.id === a.id;
                 return (
                   <button key={a.id} type="button" onClick={() => p.onSelect(a)} aria-pressed={on}
                     className={`flex min-w-0 items-center gap-3 rounded-2xl border p-3 text-left transition-colors ${on ? 'border-amber-300/50 bg-amber-300/[.07]' : 'border-white/[.07] bg-white/[.02] hover:border-white/15'}`}>
                     <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${on ? 'bg-amber-300 text-black' : 'bg-white/[.05] text-slate-300'}`}>{on ? <Check className="h-5 w-5" /> : <Film className="h-5 w-5" />}</span>
-                    <span className="min-w-0"><span className="block truncate text-[13.5px] font-medium text-white">{a.name}</span><span className="block text-[11.5px] text-slate-500">{prettySize(a.size)} · {new Date(a.createdAt).toLocaleDateString()}</span></span>
+                    <span className="min-w-0"><span className="block truncate text-[13.5px] font-medium text-white">{a.name}</span><span className="block text-[11.5px] text-slate-500">{a.edited ? <span className="text-violet-300">OmniPulse edit · </span> : null}{prettySize(a.size)} · {new Date(a.createdAt).toLocaleDateString()}</span></span>
                   </button>
                 );
               })}
@@ -294,7 +394,7 @@ const PickStage: React.FC<{
           <h2 className="mt-1.5 text-lg font-semibold text-white">Tell the editor what you want</h2>
           <label className="mt-4 block text-xs font-medium text-slate-400" htmlFor="ae-goal">What is this video for? <span className="text-slate-600">(optional)</span></label>
           <textarea id="ae-goal" value={p.goal} onChange={(e) => p.setGoal(e.target.value)} rows={2} maxLength={300} className="ui-input mt-1.5 resize-none" placeholder="e.g. Get beginners to try my 3-step morning routine and follow for part 2" />
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block text-xs font-medium text-slate-400">Where it will be posted
               <select value={p.platform} onChange={(e) => p.setPlatform(e.target.value)} className="ui-input mt-1.5">{PLATFORMS.map((x) => <option key={x}>{x}</option>)}</select>
             </label>
@@ -317,14 +417,63 @@ const PickStage: React.FC<{
             <p className="text-xs font-medium text-slate-400">Output shape</p>
             <div className="mt-1.5 ui-seg">{(['original', '9:16', '1:1', '16:9'] as const).map((f) => <button key={f} type="button" aria-pressed={p.settings.format === f} onClick={() => p.setSettings({ ...p.settings, format: f })}>{f === 'original' ? 'Keep original' : f}</button>)}</div>
           </div>
+          {p.lightTouch && (
+            <div role="note" className="mt-4 rounded-2xl border border-amber-300/30 bg-amber-300/[.06] p-3.5 text-[13px] leading-relaxed text-amber-100">
+              <p className="flex items-start gap-2 font-semibold"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />This video is already an OmniPulse edit</p>
+              <p className="mt-1 text-amber-100/80">It has captions and titles burned in. Editing it again would stack a second set on top, so we switched to a light touch: cuts, sound and colour only. For a fresh edit, pick your original upload instead.</p>
+              <button type="button" onClick={p.onFullEdit} className="mt-2 text-[12.5px] font-semibold text-amber-200 underline underline-offset-2">Do a full edit anyway</button>
+            </div>
+          )}
           {p.error && <p role="alert" className="mt-4 flex items-start gap-2 text-sm text-rose-300"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />{p.error}</p>}
           <button type="button" disabled={!p.selected || !!p.upload} onClick={p.onStart} className="mt-5 w-full ui-btn ui-btn-signal ui-btn-lg"><Wand2 />{p.selected ? 'Auto-edit this video' : 'Choose a video first'}</button>
           <p className="mt-2 text-center text-[11.5px] text-slate-500">You review every cut and effect before anything is rendered.</p>
         </div>
       </section>
+
+      {p.recent && p.recent.length > 0 && <RecentEdits jobs={p.recent} resuming={p.resuming} onResume={p.onResume} />}
     </>
   );
 };
+
+const JOB_LABEL: Record<string, { label: string; cls: string }> = {
+  draft: { label: 'Ready to review', cls: 'text-slate-300' },
+  rendering: { label: 'Rendering', cls: 'text-amber-200' },
+  joining: { label: 'Finishing', cls: 'text-amber-200' },
+  done: { label: 'Finished', cls: 'text-emerald-300' },
+  failed: { label: 'Stopped', cls: 'text-rose-300' },
+};
+const ago = (iso: string) => {
+  const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60_000));
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(iso).toLocaleDateString();
+};
+
+const RecentEdits: React.FC<{ jobs: AeJobSummary[]; resuming: string; onResume: (id: string) => void }> = ({ jobs, resuming, onResume }) => (
+  <section className="ui-card p-5 sm:p-6 ui-rise ui-rise-4" aria-labelledby="ae-recent">
+    <div className="flex items-end justify-between gap-3">
+      <div><p className="ui-eyebrow">Saved automatically</p><h2 id="ae-recent" className="mt-1.5 flex items-center gap-2 text-lg font-semibold text-white"><History className="h-4 w-4 text-violet-200" />Your edits</h2></div>
+      <p className="hidden text-xs text-slate-500 sm:block">Pick up where you left off, on any device.</p>
+    </div>
+    <ul className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+      {jobs.slice(0, 8).map((j) => {
+        const s = JOB_LABEL[j.status] || JOB_LABEL.draft;
+        const live = j.status === 'rendering' || j.status === 'joining';
+        return (
+          <li key={j.id}>
+            <button type="button" onClick={() => onResume(j.id)} disabled={!!resuming} className="flex w-full min-w-0 items-center gap-3 rounded-2xl border border-white/[.07] bg-white/[.02] p-3 text-left transition-colors hover:border-white/15 disabled:opacity-60">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/[.05] text-slate-300">
+                {resuming === j.id || live ? <Loader2 className={`h-5 w-5 animate-spin ${live ? 'text-amber-200' : ''}`} /> : j.status === 'done' ? <CheckCircle2 className="h-5 w-5 text-emerald-300" /> : j.status === 'failed' ? <AlertCircle className="h-5 w-5 text-rose-300" /> : <Clock3 className="h-5 w-5" />}
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-[13.5px] font-medium text-white">{j.title || j.sourceName}</span>
+                <span className="block truncate text-[11.5px] text-slate-500"><span className={s.cls}>{s.label}</span> · {ago(j.updatedAt)}{j.title && j.title !== j.sourceName ? ` · ${j.sourceName}` : ''}</span>
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  </section>
+);
 
 // ==================================================================== working
 const WorkingStage: React.FC<{ name: string; steps: Record<'read' | 'listen' | 'direct', Step>; error: string; onRetry: () => void; onBack: () => void }> = ({ name, steps, error, onRetry, onBack }) => {
@@ -338,7 +487,7 @@ const WorkingStage: React.FC<{ name: string; steps: Record<'read' | 'listen' | '
       <div className={`ui-card p-6 sm:p-8 ${error ? '' : 'ui-live-ring'}`}>
         <p className="ui-eyebrow">Auto-Edit in progress</p>
         <h1 className="mt-2 truncate text-2xl font-semibold text-white">{name}</h1>
-        <p className="mt-1 text-sm text-slate-400">This usually takes under a minute. Keep this tab open.</p>
+        <p className="mt-1 text-sm text-slate-400">This usually takes under a minute. If you leave, it is saved under “Your edits”.</p>
         <ol className="mt-7 space-y-5">
           {rows.map((r) => {
             const s = steps[r.k];
@@ -371,14 +520,29 @@ const KIND_COLORS: Record<string, string> = { filler: 'bg-amber-300', stutter: '
 const KIND_LABEL: Record<string, string> = { filler: 'Filler', stutter: 'Stutter', retake: 'Retake', pause: 'Dead air' };
 
 const ReviewStage: React.FC<{
-  plan: AePlan; direction: AeDirection; analysis: AeAnalysis; settings: AeSettings; sourceUrl: string; aiNote: string; replanning: boolean; name: string;
+  plan: AePlan; direction: AeDirection; analysis: AeAnalysis; settings: AeSettings; sourceUrl: string; aiNote: string; replanning: boolean; name: string; edited: boolean;
   onSettings: (p: Partial<AeSettings>) => void; onDirection: (p: Partial<AeDirection>) => void; onReread: () => void; onRender: () => void; onBack: () => void;
   recipe: string; applyRecipe: (id: string) => void;
-}> = ({ plan, direction, analysis, settings, sourceUrl, aiNote, replanning, name, onSettings, onDirection, onReread, onRender, onBack, recipe, applyRecipe }) => {
+}> = ({ plan, direction, analysis, settings, sourceUrl, aiNote, replanning, name, edited, onSettings, onDirection, onReread, onRender, onBack, recipe, applyRecipe }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [mode, setMode] = useState<'edit' | 'original'>('edit');
+  const outRef = useRef(0);
+  const [mode, setMode] = useState<'edit' | 'original' | 'real'>('edit');
+  const [sample, setSample] = useState<{ url: string; startSec: number; seconds: number } | null>(null);
+  const [sampling, setSampling] = useState(false);
+  const [sampleError, setSampleError] = useState('');
   const outDur = plan.frames / FPS;
   const seekSource = (t: number) => { const v = videoRef.current; if (!v) return; setMode('original'); v.currentTime = Math.max(0, t - 0.6); void v.play().catch(() => undefined); };
+  // Any change to the plan makes an old sample out of date.
+  useEffect(() => { setSample(null); setSampleError(''); setMode((m) => (m === 'real' ? 'edit' : m)); }, [plan]);
+  const makeSample = async () => {
+    setSampling(true); setSampleError(''); videoRef.current?.pause();
+    try {
+      const from = mode === 'edit' && outRef.current < outDur - 2 ? Math.max(0, outRef.current - 0.5) : 0;
+      const r = await AutoEditApi.preview(plan, from);
+      setSample(r); setMode('real');
+    } catch (e) { setSampleError(e instanceof Error ? e.message : 'The sample could not be made.'); }
+    finally { setSampling(false); }
+  };
   const cutCount = plan.stats.fillers + plan.stats.stutters + plan.stats.retakes;
 
   return (
@@ -394,6 +558,12 @@ const ReviewStage: React.FC<{
           <button type="button" onClick={onRender} disabled={replanning} className="ui-btn ui-btn-signal ui-btn-lg"><Zap />Render final video</button>
         </div>
       </div>
+      {edited && (settings.captions !== 'off' || settings.hookTitle || settings.keyPoints || settings.cta) && (
+        <p role="note" className="flex items-start gap-2 rounded-2xl border border-amber-300/30 bg-amber-300/[.06] p-3.5 text-[13px] leading-relaxed text-amber-100 ui-rise">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>This video is already an OmniPulse edit, so captions, titles and the call to action would appear twice. Turn them off below, or go back and pick your original upload.</span>
+        </p>
+      )}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 ui-rise ui-rise-2">
         <Kpi label="Length" value={`${fmtTime(plan.sourceDuration)} → ${fmtTime(outDur)}`} sub={`${Math.round((plan.stats.secondsRemoved / Math.max(1, plan.sourceDuration)) * 100)}% tighter`} />
@@ -402,17 +572,28 @@ const ReviewStage: React.FC<{
         <Kpi label="Finishing touches" value={String(plan.overlays.length + plan.fx.filter((f) => f.kind !== 'whoosh' && f.kind !== 'pop').length)} sub={`${plan.stats.cuts} cuts · ${plan.captions.length} caption words`} />
       </div>
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,.95fr)]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,.95fr)]">
         <div className="space-y-4 xl:sticky xl:top-24 xl:self-start ui-rise ui-rise-3">
           <div className="ui-card overflow-hidden">
             <div className="flex items-center justify-between gap-2 border-b border-white/[.06] px-4 py-3">
               <div className="ui-seg" role="group" aria-label="Preview mode">
-                <button type="button" aria-pressed={mode === 'edit'} onClick={() => setMode('edit')}>Edited preview</button>
+                <button type="button" aria-pressed={mode === 'edit'} onClick={() => setMode('edit')}>Live preview</button>
                 <button type="button" aria-pressed={mode === 'original'} onClick={() => setMode('original')}>Original</button>
+                {sample && <button type="button" aria-pressed={mode === 'real'} onClick={() => setMode('real')}>Real sample</button>}
               </div>
-              <span className="hidden text-[11px] text-slate-500 sm:block">{mode === 'edit' ? 'Live approximation · final render is sharper' : 'Raw upload'}</span>
+              <span className="hidden text-[11px] text-slate-500 sm:block">{mode === 'edit' ? 'Quick approximation' : mode === 'real' ? `Rendered · ${fmtTime(sample?.startSec || 0)}–${fmtTime((sample?.startSec || 0) + (sample?.seconds || 0))}` : 'Raw upload'}</span>
             </div>
-            <EditPreview videoRef={videoRef} src={sourceUrl} plan={plan} mode={mode} />
+            {mode === 'real' && sample ? (
+              <div className="mx-auto bg-black" style={{ width: `min(100%, calc(68vh * ${plan.width} / ${plan.height}))`, aspectRatio: `${plan.width} / ${plan.height}` }}>
+                <video key={sample.url} src={sample.url} controls playsInline autoPlay className="h-full w-full object-contain" />
+              </div>
+            ) : (
+              <EditPreview videoRef={videoRef} src={sourceUrl} plan={plan} mode={mode === 'real' ? 'edit' : mode} outRef={outRef} />
+            )}
+            <div className="flex flex-col gap-2 border-t border-white/[.06] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-[12px] leading-snug text-slate-400">{sampleError ? <span className="text-rose-300">{sampleError}</span> : 'The live preview is a quick sketch. Render a short sample to see the exact result: cuts, colour, captions and sound.'}</p>
+              <button type="button" onClick={makeSample} disabled={sampling || replanning} className="ui-btn ui-btn-secondary ui-btn-sm shrink-0">{sampling ? <Loader2 className="animate-spin" /> : <Film />}{sampling ? 'Rendering sample…' : sample ? 'Render a new sample' : 'Render an 8-second sample'}</button>
+            </div>
           </div>
           <div className="ui-card p-4">
             <div className="flex items-center justify-between text-[11.5px] text-slate-400"><span className="font-medium text-slate-300">Original · {fmtTime(plan.sourceDuration)}</span><span className="flex items-center gap-3">{Object.keys(KIND_LABEL).map((k) => <span key={k} className="flex items-center gap-1"><i className={`h-2 w-2 rounded-full ${KIND_COLORS[k]}`} />{KIND_LABEL[k]}</span>)}</span></div>
@@ -554,7 +735,7 @@ const DirectorNotes: React.FC<{ direction: AeDirection; aiNote: string; onReread
 const RecipeSection: React.FC<{ icon: React.ElementType; title: string; defaultOpen?: boolean; children: React.ReactNode }> = ({ icon: Icon, title, defaultOpen, children }) => (
   <details className="ui-card group" open={defaultOpen}>
     <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4">
-      <span className="flex items-center gap-3 text-[15px] font-semibold text-white"><span className="grid h-8 w-8 place-items-center rounded-lg border border-white/10 bg-white/[.04]"><Icon className="h-4 w-4 text-violet-200" /></span>{title}</span>
+      <span className="flex items-center gap-3 text-[15px] font-semibold text-white"><span className="grid grid-cols-1 h-8 w-8 place-items-center rounded-lg border border-white/10 bg-white/[.04]"><Icon className="h-4 w-4 text-violet-200" /></span>{title}</span>
       <ChevronDown className="h-4 w-4 text-slate-400 transition-transform group-open:rotate-180" />
     </summary>
     <div className="space-y-3.5 border-t border-white/[.06] px-5 py-4">{children}</div>
@@ -619,8 +800,12 @@ const LOOK_FILTER = (plan: AePlan) => {
   return `brightness(${(1 + g.brightness + (g.gamma - 1) * 0.35).toFixed(3)}) contrast(${g.contrast.toFixed(3)}) saturate(${g.saturation.toFixed(3)})${warmth > 0.02 ? ` sepia(${Math.min(0.25, warmth * 3).toFixed(2)})` : ''}`;
 };
 
-const EditPreview: React.FC<{ videoRef: React.MutableRefObject<HTMLVideoElement | null>; src: string; plan: AePlan; mode: 'edit' | 'original' }> = ({ videoRef, src, plan, mode }) => {
+const EditPreview: React.FC<{ videoRef: React.MutableRefObject<HTMLVideoElement | null>; src: string; plan: AePlan; mode: 'edit' | 'original'; outRef?: React.MutableRefObject<number> }> = ({ videoRef, src, plan, mode, outRef }) => {
   const table = useMemo(() => segmentTable(plan), [plan]);
+  // Some phones cannot decode the original file (often HEVC/HDR from iPhones or 10-bit Android video): only the text would show.
+  const [unplayable, setUnplayable] = useState(false);
+  useEffect(() => setUnplayable(false), [src]);
+  const checkPicture = (v: HTMLVideoElement) => { if (v.readyState >= 2 && v.videoWidth === 0) setUnplayable(true); };
   const vertical = plan.height > plan.width * 1.1;
   const lines = useMemo(() => captionLines(plan.captions, vertical), [plan.captions, vertical]);
   const [out, setOut] = useState(0);
@@ -644,6 +829,7 @@ const EditPreview: React.FC<{ videoRef: React.MutableRefObject<HTMLVideoElement 
           const sus = plan.fx.find((f) => f.kind === 'suspense' && o >= f.s && o <= f.e);
           const push = sus ? 1 + 0.1 * Math.pow((o - sus.s) / Math.max(0.5, sus.e - sus.s), 1.6) : 1;
           v.style.transform = `scale(${(seg.zoom * bump * push).toFixed(3)})`;
+          if (outRef) outRef.current = o;
           if (performance.now() - lastSet.current > 70) { lastSet.current = performance.now(); setOut(o); }
         }
       } else if (v) v.style.transform = 'none';
@@ -651,7 +837,7 @@ const EditPreview: React.FC<{ videoRef: React.MutableRefObject<HTMLVideoElement 
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [mode, table, plan.fx, videoRef]);
+  }, [mode, table, plan.fx, videoRef, outRef]);
 
   const line = mode === 'edit' && plan.settings.captions !== 'off' ? lines.find((l, i) => out >= l[0].s && out < (lines[i + 1] ? Math.min(lines[i + 1][0].s, l[l.length - 1].e + 0.35) : l[l.length - 1].e + 0.3)) : undefined;
   const overlays = mode === 'edit' ? plan.overlays.filter((o) => out >= o.s && out < o.e) : [];
@@ -660,12 +846,22 @@ const EditPreview: React.FC<{ videoRef: React.MutableRefObject<HTMLVideoElement 
   const accent = plan.settings.accent;
 
   return (
-    <div className="relative mx-auto bg-black" style={{ aspectRatio: `${plan.width} / ${plan.height}`, maxHeight: '68vh', containerType: 'inline-size' } as React.CSSProperties}>
+    // The width is set from the height limit so phones never crop the picture (aspect-ratio + max-height alone does not shrink the width).
+    <div className="relative mx-auto bg-black" style={{ width: `min(100%, calc(68vh * ${plan.width} / ${plan.height}))`, aspectRatio: `${plan.width} / ${plan.height}`, containerType: 'inline-size' } as React.CSSProperties}>
       <div className="absolute inset-0 overflow-hidden">
         {src ? (
           <video ref={videoRef} src={src} controls playsInline preload="metadata" className="h-full w-full transition-transform duration-150 ease-out"
+            onError={() => setUnplayable(true)} onLoadedData={(e) => checkPicture(e.currentTarget)} onPlaying={(e) => checkPicture(e.currentTarget)}
             style={{ objectFit: mode === 'edit' ? 'cover' : 'contain', objectPosition: '50% 42%', filter: mode === 'edit' ? LOOK_FILTER(plan) : 'none' }} />
-        ) : <div className="grid h-full place-items-center text-sm text-slate-500"><Loader2 className="h-5 w-5 animate-spin" /></div>}
+        ) : <div className="grid grid-cols-1 h-full place-items-center text-sm text-slate-500"><Loader2 className="h-5 w-5 animate-spin" /></div>}
+        {unplayable && (
+          <div className="absolute inset-0 z-10 grid place-items-center bg-black/85 p-5 text-center">
+            <div className="max-w-xs"><AlertTriangle className="mx-auto h-6 w-6 text-amber-200" />
+              <p className="mt-2 text-sm font-semibold text-white">This browser can't show your original video's picture</p>
+              <p className="mt-1 text-[12.5px] leading-relaxed text-slate-300">Common with HEVC or HDR clips on phones. The final render is unaffected: tap “Render an 8-second sample” below to see the real result.</p>
+            </div>
+          </div>
+        )}
       </div>
       {mode === 'edit' && (
         <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
@@ -675,7 +871,7 @@ const EditPreview: React.FC<{ videoRef: React.MutableRefObject<HTMLVideoElement 
           ) : o.kind === 'point' ? (
             <div key={i} className="absolute left-[6%] top-[9%]"><span className="px-[2.2cqw] py-[1cqw] font-extrabold text-[#111]" style={{ background: accent, fontSize: `${capScale * 0.62}cqw` }}>{o.text}</span></div>
           ) : o.kind === 'teaser' ? (
-            <div key={i} className="absolute inset-0 grid place-items-center"><span className="font-black uppercase text-white" style={{ fontSize: `${capScale * 1.5}cqw`, textShadow: '0 0.4cqw 1.6cqw rgba(0,0,0,.8)', WebkitTextStroke: '0.25cqw #000' }}>{o.text}</span></div>
+            <div key={i} className="absolute inset-0 grid grid-cols-1 place-items-center"><span className="font-black uppercase text-white" style={{ fontSize: `${capScale * 1.5}cqw`, textShadow: '0 0.4cqw 1.6cqw rgba(0,0,0,.8)', WebkitTextStroke: '0.25cqw #000' }}>{o.text}</span></div>
           ) : (
             <div key={i} className="absolute inset-x-0 bottom-[12%] flex justify-center"><span className="bg-white px-[2.4cqw] py-[1cqw] font-extrabold text-[#111]" style={{ fontSize: `${capScale * 0.58}cqw` }}>{o.text}</span></div>
           ))}
@@ -696,8 +892,8 @@ const EditPreview: React.FC<{ videoRef: React.MutableRefObject<HTMLVideoElement 
 };
 
 // ==================================================================== rendering
-const RenderStage: React.FC<{ plan: AePlan; progress: RenderProgress | null; phase: string; error: string; onRetry: () => void; onCancel: () => void }> = ({ plan, progress, phase, error, onRetry, onCancel }) => {
-  const pct = progress ? Math.round((progress.framesDone / Math.max(1, progress.frames)) * 100) : 0;
+const RenderStage: React.FC<{ plan: AePlan; progress: RenderProgress | null; phase: string; error: string; onRetry: () => void; onCancel: () => void; onBack: () => void; onLeave: () => void }> = ({ plan, progress, phase, error, onRetry, onCancel, onBack, onLeave }) => {
+  const pct = progress && progress.frames ? Math.min(100, Math.round((progress.framesDone / progress.frames) * 100)) : 0;
   return (
     <section className="mx-auto max-w-2xl ui-rise">
       <div className={`ui-card p-6 sm:p-8 ${error ? '' : 'ui-live-ring'}`}>
@@ -706,17 +902,31 @@ const RenderStage: React.FC<{ plan: AePlan; progress: RenderProgress | null; pha
         <p className="mt-1 text-sm text-slate-400">{error ? error : phase}</p>
         <div className="mt-6 ui-meter ui-progress-stripes !h-3"><span style={{ width: `${Math.max(3, pct)}%` }} /></div>
         <div className="mt-2 flex justify-between text-xs text-slate-400 ui-tabular">
-          <span>{progress ? `${progress.partsDone} of ${progress.parts} parts` : 'Starting…'}</span>
+          <span>{progress && progress.parts ? `${progress.partsDone} of ${progress.parts} parts` : 'Starting…'}</span>
           <span>{pct}%{progress?.etaSec && pct < 100 ? ` · about ${progress.etaSec < 60 ? `${progress.etaSec}s` : `${Math.ceil(progress.etaSec / 60)} min`} left` : ''}</span>
         </div>
-        <ul className="mt-6 grid gap-2 text-[13px] text-slate-300 sm:grid-cols-2">
+        <ul className="mt-6 grid grid-cols-1 gap-2 text-[13px] text-slate-300 sm:grid-cols-2">
           {['Cutting stutters and dead air', 'Grading colour and skin', 'Mastering your voice', 'Burning in captions and titles'].map((t) => <li key={t} className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-violet-300" />{t}</li>)}
         </ul>
-        <div className="mt-7 flex flex-wrap gap-2">
-          {error ? <button type="button" onClick={onRetry} className="ui-btn ui-btn-primary"><RefreshCw />Render again</button> : null}
-          <button type="button" onClick={onCancel} className="ui-btn ui-btn-secondary"><ArrowLeft />{error ? 'Back to the plan' : 'Cancel'}</button>
+        {!error && (
+          <p className="mt-6 flex items-start gap-2 rounded-2xl border border-emerald-400/20 bg-emerald-400/[.05] p-3.5 text-[13px] leading-relaxed text-emerald-100">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" />
+            <span>Safe to leave. The render runs on our servers; when you come back it reopens here, and the finished video is saved to your Media Library. Keeping this page open makes it faster.</span>
+          </p>
+        )}
+        <div className="mt-6 flex flex-wrap gap-2">
+          {error ? (
+            <>
+              <button type="button" onClick={onRetry} className="ui-btn ui-btn-primary"><RefreshCw />Render again</button>
+              <button type="button" onClick={onBack} className="ui-btn ui-btn-secondary"><ArrowLeft />Back to the plan</button>
+            </>
+          ) : (
+            <>
+              <button type="button" onClick={onLeave} className="ui-btn ui-btn-secondary"><Wand2 />Edit another video meanwhile</button>
+              <button type="button" onClick={onCancel} className="ui-btn ui-btn-ghost"><X />Cancel render</button>
+            </>
+          )}
         </div>
-        {!error && <p className="mt-4 text-[11.5px] text-slate-500">Parts that already finished are kept if you render again.</p>}
       </div>
     </section>
   );
@@ -785,9 +995,9 @@ const DoneStage: React.FC<{
         </div>
       </div>
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,.9fr)_minmax(0,1.1fr)]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,.9fr)_minmax(0,1.1fr)]">
         <div className="ui-card overflow-hidden ui-rise ui-rise-2">
-          <div className="mx-auto bg-black" style={{ aspectRatio: `${plan.width} / ${plan.height}`, maxHeight: '72vh' }}>
+          <div className="mx-auto bg-black" style={{ width: `min(100%, calc(72vh * ${plan.width} / ${plan.height}))`, aspectRatio: `${plan.width} / ${plan.height}` }}>
             <video src={result.downloadUrl} controls playsInline autoPlay muted className="h-full w-full object-contain" />
           </div>
         </div>

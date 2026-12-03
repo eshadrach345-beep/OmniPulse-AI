@@ -1,7 +1,7 @@
 import { upload } from '@vercel/blob/client';
 import { api, ApiError } from './api';
 
-export type MediaAsset = { id: string; name: string; contentType: string; size: number; createdAt: string };
+export type MediaAsset = { id: string; name: string; contentType: string; size: number; createdAt: string; edited?: boolean };
 
 export const MEDIA_ACCEPT = 'video/mp4,video/quicktime,video/webm,video/x-matroska,audio/mpeg,audio/mp4,audio/wav,audio/x-wav,audio/ogg,audio/flac,audio/x-flac,image/jpeg,image/png,image/webp';
 export const VIDEO_ACCEPT = 'video/mp4,video/quicktime,video/webm,video/x-matroska,.mp4,.mov,.webm,.mkv';
