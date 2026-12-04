@@ -6,9 +6,10 @@ import {
 import { ApiError } from '../services/api';
 import { MediaAsset, VIDEO_ACCEPT, listMedia, mediaUrl, prettySize, uploadMediaFile } from '../services/media';
 import {
-  AeAnalysis, AeDirection, AeJobSummary, AePlan, AeSettings, AnalyzeResult, AutoEditApi, DEFAULT_SETTINGS, FinishResult, FPS, RenderProgress,
+  AeAnalysis, AeDirection, AeJobSummary, AePlan, AeSettings, AnalyzeResult, AutoEditApi, CREATOR_STYLES, DEFAULT_SETTINGS, FinishResult, FPS, RenderProgress,
   captionLines, fmtTime, followRender, segmentTable,
 } from '../services/autoEdit';
+import { StylePicker, VisualLayer, VisualsPanel, creditsFor, outToSource, speakerShift } from './autoEditVisuals';
 import { GeneratedVideo, PlatformId, SocialAccount } from '../types';
 
 type Stage = 'pick' | 'working' | 'review' | 'rendering' | 'done';
@@ -30,19 +31,12 @@ const LANGUAGES: [string, string][] = [['', 'Detect automatically'], ['en', 'Eng
 const ACCENTS = ['#FFD84D', '#7CFFB2', '#FF6B9A', '#6FD3FF', '#FF8A3D', '#C7A6FF', '#FFFFFF'];
 
 /** For a video that is already an OmniPulse edit: clean it up without burning a second set of captions and titles on top. */
-const LIGHT_TOUCH: Partial<AeSettings> = { captions: 'off', hookTitle: false, keyPoints: false, cta: false, suspense: false, progressBar: false, soundFx: false, emphasisZoom: false };
+const LIGHT_TOUCH: Partial<AeSettings> = { captions: 'off', hookTitle: false, keyPoints: false, cta: false, suspense: false, progressBar: false, soundFx: false, emphasisZoom: false, broll: 'off' };
 
 // The edit being worked on is remembered in this browser so leaving the page never loses it.
 const ACTIVE_KEY = 'omnipulse.autoEdit.active';
 const rememberActive = (id: string | null) => { try { if (id) localStorage.setItem(ACTIVE_KEY, id); else localStorage.removeItem(ACTIVE_KEY); } catch { /* storage unavailable */ } };
 const readActive = () => { try { return localStorage.getItem(ACTIVE_KEY) || ''; } catch { return ''; } };
-
-const RECIPES: { id: string; name: string; hint: string; icon: React.ElementType; settings: Partial<AeSettings> }[] = [
-  { id: 'viral', name: 'Viral short', hint: 'Snappy cuts, pop captions, suspense', icon: Flame, settings: { pace: 'snappy', captions: 'pop', suspense: true, hookTitle: true, keyPoints: true, soundFx: true, emphasisZoom: true, punchIns: true, look: 'vibrant', progressBar: true } },
-  { id: 'talking', name: 'Clean talking head', hint: 'Natural pace, tidy captions', icon: Mic, settings: { pace: 'tight', captions: 'clean', suspense: false, hookTitle: true, keyPoints: true, soundFx: false, emphasisZoom: false, punchIns: true, look: 'natural', progressBar: false } },
-  { id: 'cinematic', name: 'Cinematic story', hint: 'Breathing room, tension, film look', icon: Clapperboard, settings: { pace: 'natural', captions: 'clean', suspense: true, hookTitle: true, keyPoints: false, soundFx: true, emphasisZoom: false, punchIns: false, look: 'cinematic', progressBar: false } },
-  { id: 'podcast', name: 'Podcast clip', hint: 'Bold captions, punch-ins', icon: AudioLines, settings: { pace: 'tight', captions: 'pop', suspense: false, hookTitle: true, keyPoints: true, soundFx: false, emphasisZoom: true, punchIns: true, look: 'moody', progressBar: true } },
-];
 
 export const AutoEditStudio: React.FC<Props> = ({ initialAssetId, onConsumeInitialAsset, accounts, onRequestConnect, onOpenInTimeline, onPublish, onNotify }) => {
   const [stage, setStage] = useState<Stage>('pick');
@@ -52,7 +46,6 @@ export const AutoEditStudio: React.FC<Props> = ({ initialAssetId, onConsumeIniti
   const [platform, setPlatform] = useState(PLATFORMS[0]);
   const [language, setLanguage] = useState('');
   const [settings, setSettings] = useState<AeSettings>(DEFAULT_SETTINGS);
-  const [recipe, setRecipe] = useState('custom');
   const [upload, setUpload] = useState<{ pct: number; name: string } | null>(null);
   const [error, setError] = useState('');
   const [steps, setSteps] = useState<Record<'read' | 'listen' | 'direct', Step>>({ read: { state: 'idle', detail: '' }, listen: { state: 'idle', detail: '' }, direct: { state: 'idle', detail: '' } });
@@ -109,15 +102,12 @@ export const AutoEditStudio: React.FC<Props> = ({ initialAssetId, onConsumeIniti
   const [lightTouch, setLightTouch] = useState(false);
   const selectAsset = (a: MediaAsset) => {
     setSelected(a);
-    if (a.edited) { setSettings((s) => ({ ...s, ...LIGHT_TOUCH })); setRecipe('custom'); setLightTouch(true); }
-    else if (lightTouch) { setSettings(DEFAULT_SETTINGS); setRecipe('custom'); setLightTouch(false); }
+    if (a.edited) { setSettings((s) => ({ ...s, ...LIGHT_TOUCH })); setLightTouch(true); }
+    else if (lightTouch) { setSettings(DEFAULT_SETTINGS); setLightTouch(false); }
   };
 
-  const applyRecipe = (id: string) => {
-    const r = RECIPES.find((x) => x.id === id);
-    setRecipe(id);
-    if (r) setSettings((s) => ({ ...s, ...r.settings }));
-  };
+  /** A creator style sets the whole feel (pace, captions, look, sound) plus the rhythm of real-footage cutaways. */
+  const styleSettings = (id: AeSettings['style']): Partial<AeSettings> => (id === 'auto' ? { style: 'auto' } : { ...(CREATOR_STYLES.find((x) => x.id === id)?.settings || {}), style: id });
 
   // ---------------------------------------------------------------- run: read → listen → direct
   const start = async () => {
@@ -160,23 +150,29 @@ export const AutoEditStudio: React.FC<Props> = ({ initialAssetId, onConsumeIniti
 
   // Settings or wording changes rebuild the plan on the server without another AI call.
   const replanTimer = useRef<number | undefined>(undefined);
+  const editVersion = useRef(0);
   const replan = useCallback((nextSettings: AeSettings, nextDirection: AeDirection | null, reread = false) => {
     if (!job || !analysis || !selected) return;
     window.clearTimeout(replanTimer.current);
+    const version = ++editVersion.current;
     replanTimer.current = window.setTimeout(async () => {
       setReplanning(true);
       try {
         const r = await AutoEditApi.plan({ jobId: job.jobId, assetId: selected.id, analysis, settings: nextSettings, direction: reread ? null : nextDirection, goal, platform, partSeconds: job.partSeconds });
+        // A newer change is on its way: this answer is already out of date.
+        if (version !== editVersion.current) return;
         setPlan(r.plan);
-        if (reread) { setDirection(r.plan.direction); setAiNote(r.aiNote); }
+        // The server may have found footage for new cutaways; keep it so it is not searched again.
+        setDirection(r.plan.direction);
+        if (reread) setAiNote(r.aiNote);
       } catch (e) { onNotify(e instanceof Error ? e.message : 'Could not update the plan.'); }
-      finally { setReplanning(false); }
+      finally { if (version === editVersion.current) setReplanning(false); }
     }, reread ? 0 : 380);
   }, [job, analysis, selected, goal, platform, onNotify]);
 
   const updateSettings = (patch: Partial<AeSettings>) => {
     const next = { ...settings, ...patch };
-    setSettings(next); setRecipe('custom');
+    setSettings(next);
     replan(next, direction);
   };
   const updateDirection = (patch: Partial<AeDirection>) => {
@@ -241,7 +237,7 @@ export const AutoEditStudio: React.FC<Props> = ({ initialAssetId, onConsumeIniti
       const nextSettings = { ...DEFAULT_SETTINGS, ...(state?.settings || {}) };
       const nextGoal = state?.goal ?? goal, nextPlatform = state?.platform || platform;
       const r = await AutoEditApi.plan({ jobId: saved.id, assetId: saved.assetId, analysis: restoredAnalysis, settings: nextSettings, direction: state?.direction ?? null, goal: nextGoal, platform: nextPlatform, partSeconds: restored.partSeconds || undefined });
-      setSelected(asset as MediaAsset); setJob(restored); setAnalysis(restoredAnalysis); setSettings(nextSettings); setRecipe('custom'); setGoal(nextGoal); setPlatform(nextPlatform);
+      setSelected(asset as MediaAsset); setJob(restored); setAnalysis(restoredAnalysis); setSettings(nextSettings); setGoal(nextGoal); setPlatform(nextPlatform);
       setPlan(r.plan); setDirection(r.plan.direction); setAiNote(state?.aiNote || r.aiNote); setResult(null);
       setSteps({ read: { state: 'done', detail: '' }, listen: { state: 'done', detail: '' }, direct: { state: 'done', detail: '' } });
       mediaUrl(saved.assetId).then(setSourceUrl).catch(() => setSourceUrl(''));
@@ -285,7 +281,7 @@ export const AutoEditStudio: React.FC<Props> = ({ initialAssetId, onConsumeIniti
           recent={recent} resuming={resuming} onResume={(id) => void resume(id)} lightTouch={lightTouch && !!selected?.edited}
           onFullEdit={() => { setSettings(DEFAULT_SETTINGS); setLightTouch(false); }}
           goal={goal} setGoal={setGoal} platform={platform} setPlatform={setPlatform} language={language} setLanguage={setLanguage}
-          recipe={recipe} applyRecipe={applyRecipe} settings={settings} setSettings={(s) => { setSettings(s); setRecipe('custom'); }}
+          onStyle={(id) => setSettings((s) => ({ ...s, ...styleSettings(id) }))} settings={settings} setSettings={setSettings}
           error={error} onStart={start}
         />
       )}
@@ -295,7 +291,7 @@ export const AutoEditStudio: React.FC<Props> = ({ initialAssetId, onConsumeIniti
           plan={plan} direction={direction} analysis={analysis} settings={settings} sourceUrl={sourceUrl} aiNote={aiNote} replanning={replanning} name={selected?.name || ''}
           edited={!!(job?.edited || selected?.edited)}
           onSettings={updateSettings} onDirection={updateDirection} onReread={() => replan(settings, null, true)} onRender={render} onBack={reset}
-          recipe={recipe} applyRecipe={(id) => { const r = RECIPES.find((x) => x.id === id); const next = { ...settings, ...(r?.settings || {}) }; setSettings(next); setRecipe(id); replan(next, direction); }}
+          onStyle={(id) => updateSettings(styleSettings(id))}
         />
       )}
       {stage === 'rendering' && plan && (
@@ -317,7 +313,7 @@ export const AutoEditStudio: React.FC<Props> = ({ initialAssetId, onConsumeIniti
 const PickStage: React.FC<{
   assets: MediaAsset[] | null; selected: MediaAsset | null; onSelect: (a: MediaAsset) => void; upload: { pct: number; name: string } | null; onFiles: (f: File[]) => void;
   goal: string; setGoal: (v: string) => void; platform: string; setPlatform: (v: string) => void; language: string; setLanguage: (v: string) => void;
-  recipe: string; applyRecipe: (id: string) => void; settings: AeSettings; setSettings: (s: AeSettings) => void; error: string; onStart: () => void;
+  onStyle: (id: AeSettings['style']) => void; settings: AeSettings; setSettings: (s: AeSettings) => void; error: string; onStart: () => void;
   recent: AeJobSummary[] | null; resuming: string; onResume: (id: string) => void; lightTouch: boolean; onFullEdit: () => void;
 }> = (p) => {
   const input = useRef<HTMLInputElement>(null);
@@ -331,9 +327,9 @@ const PickStage: React.FC<{
           <div>
             <span className="ui-chip ui-chip-signal"><Wand2 />Auto-Edit</span>
             <h1 className="mt-4 text-[34px] sm:text-[48px] font-semibold leading-[1.02] text-white">Shoot it. Drop it.<br /><span className="ui-serif ui-grad-text">We'll cut it like a pro.</span></h1>
-            <p className="mt-4 max-w-xl text-[15px] leading-relaxed text-slate-300">OmniPulse reads what your video is saying, removes the stutters, fillers and dead air, then adds the hook, suspense, captions and finishing touches an editor would — and cleans up your voice, colour and skin.</p>
+            <p className="mt-4 max-w-xl text-[15px] leading-relaxed text-slate-300">OmniPulse reads what your video is saying, removes the stutters, fillers and dead air, shows real footage of what you're talking about, then adds the hook, suspense, captions and finishing touches an editor would — and cleans up your voice, colour and skin.</p>
             <div className="mt-5 flex flex-wrap gap-2">
-              {[{ i: Scissors, t: 'Stutters & dead air cut' }, { i: MessageSquareQuote, t: 'Message understood' }, { i: Flame, t: 'Hook & suspense' }, { i: Captions, t: 'Animated captions' }, { i: Mic, t: 'Studio voice' }, { i: Sun, t: 'Colour & skin' }].map((x) => (
+              {[{ i: Scissors, t: 'Stutters & dead air cut' }, { i: MessageSquareQuote, t: 'Message understood' }, { i: Clapperboard, t: 'Real footage cutaways' }, { i: Flame, t: 'Hook & suspense' }, { i: Captions, t: 'Animated captions' }, { i: Mic, t: 'Studio voice' }, { i: Sun, t: 'Colour & skin' }].map((x) => (
                 <span key={x.t} className="ui-chip"><x.i />{x.t}</span>
               ))}
             </div>
@@ -402,17 +398,8 @@ const PickStage: React.FC<{
               <select value={p.language} onChange={(e) => p.setLanguage(e.target.value)} className="ui-input mt-1.5">{LANGUAGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
             </label>
           </div>
-          <p className="mt-4 text-xs font-medium text-slate-400">Editing style</p>
-          <div className="mt-1.5 grid grid-cols-2 gap-2">
-            {RECIPES.map((r) => (
-              <button key={r.id} type="button" onClick={() => p.applyRecipe(r.id)} aria-pressed={p.recipe === r.id}
-                className={`flex flex-col items-start justify-start rounded-2xl border p-3 text-left transition-colors ${p.recipe === r.id ? 'border-violet-400/50 bg-violet-500/10' : 'border-white/[.07] bg-white/[.02] hover:border-white/15'}`}>
-                <r.icon className={`h-4 w-4 ${p.recipe === r.id ? 'text-violet-200' : 'text-slate-400'}`} />
-                <span className="mt-2 block text-[13px] font-semibold text-white">{r.name}</span>
-                <span className="block text-[11.5px] leading-snug text-slate-500">{r.hint}</span>
-              </button>
-            ))}
-          </div>
+          <p className="mt-4 text-xs font-medium text-slate-400">Creator style <span className="text-slate-600">· how top creators in your niche edit</span></p>
+          <div className="mt-1.5"><StylePicker value={p.settings.style} onPick={p.onStyle} /></div>
           <div className="mt-3">
             <p className="text-xs font-medium text-slate-400">Output shape</p>
             <div className="mt-1.5 ui-seg">{(['original', '9:16', '1:1', '16:9'] as const).map((f) => <button key={f} type="button" aria-pressed={p.settings.format === f} onClick={() => p.setSettings({ ...p.settings, format: f })}>{f === 'original' ? 'Keep original' : f}</button>)}</div>
@@ -522,10 +509,16 @@ const KIND_LABEL: Record<string, string> = { filler: 'Filler', stutter: 'Stutter
 const ReviewStage: React.FC<{
   plan: AePlan; direction: AeDirection; analysis: AeAnalysis; settings: AeSettings; sourceUrl: string; aiNote: string; replanning: boolean; name: string; edited: boolean;
   onSettings: (p: Partial<AeSettings>) => void; onDirection: (p: Partial<AeDirection>) => void; onReread: () => void; onRender: () => void; onBack: () => void;
-  recipe: string; applyRecipe: (id: string) => void;
-}> = ({ plan, direction, analysis, settings, sourceUrl, aiNote, replanning, name, edited, onSettings, onDirection, onReread, onRender, onBack, recipe, applyRecipe }) => {
+  onStyle: (id: AeSettings['style']) => void;
+}> = ({ plan, direction, analysis, settings, sourceUrl, aiNote, replanning, name, edited, onSettings, onDirection, onReread, onRender, onBack, onStyle }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const outRef = useRef(0);
+  const [tab, setTab] = useState<'footage' | 'text' | 'cuts' | 'look'>('footage');
+  const seekOut = (t: number) => {
+    const v = videoRef.current; if (!v) return;
+    setMode('edit'); v.currentTime = outToSource(plan, t) + 0.01; void v.play().catch(() => undefined);
+    v.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  };
   const [mode, setMode] = useState<'edit' | 'original' | 'real'>('edit');
   const [sample, setSample] = useState<{ url: string; startSec: number; seconds: number } | null>(null);
   const [sampling, setSampling] = useState(false);
@@ -569,7 +562,7 @@ const ReviewStage: React.FC<{
         <Kpi label="Length" value={`${fmtTime(plan.sourceDuration)} → ${fmtTime(outDur)}`} sub={`${Math.round((plan.stats.secondsRemoved / Math.max(1, plan.sourceDuration)) * 100)}% tighter`} />
         <Kpi label="Fumbles removed" value={String(cutCount)} sub={`${plan.stats.fillers} fillers · ${plan.stats.stutters} stutters${plan.stats.retakes ? ` · ${plan.stats.retakes} retake words` : ''}`} />
         <Kpi label="Dead air cut" value={`${plan.stats.pauses}`} sub={`${plan.stats.secondsRemoved.toFixed(1)} s removed in total`} />
-        <Kpi label="Finishing touches" value={String(plan.overlays.length + plan.fx.filter((f) => f.kind !== 'whoosh' && f.kind !== 'pop').length)} sub={`${plan.stats.cuts} cuts · ${plan.captions.length} caption words`} />
+        <Kpi label="Real footage" value={String(plan.visuals.length)} sub={`${plan.visuals.filter((v) => v.media.kind === 'video').length} clips · ${plan.visuals.filter((v) => v.media.kind === 'photo').length} photos · ${plan.captions.length} caption words`} />
       </div>
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,.95fr)]">
@@ -598,8 +591,8 @@ const ReviewStage: React.FC<{
           <div className="ui-card p-4">
             <div className="flex items-center justify-between text-[11.5px] text-slate-400"><span className="font-medium text-slate-300">Original · {fmtTime(plan.sourceDuration)}</span><span className="flex items-center gap-3">{Object.keys(KIND_LABEL).map((k) => <span key={k} className="flex items-center gap-1"><i className={`h-2 w-2 rounded-full ${KIND_COLORS[k]}`} />{KIND_LABEL[k]}</span>)}</span></div>
             <SourceStrip plan={plan} onSeek={seekSource} />
-            <div className="mt-4 flex items-center justify-between text-[11.5px] text-slate-400"><span className="font-medium text-slate-300">Your edit · {fmtTime(outDur)}</span><span className="flex items-center gap-3"><span className="flex items-center gap-1"><i className="h-2 w-2 rounded-full bg-amber-300" />Text</span><span className="flex items-center gap-1"><i className="h-2 w-2 rounded-full bg-orange-500" />Suspense</span><span className="flex items-center gap-1"><i className="h-2 w-2 rounded-full bg-white" />Zoom</span></span></div>
-            <OutputStrip plan={plan} />
+            <div className="mt-4 flex items-center justify-between text-[11.5px] text-slate-400"><span className="font-medium text-slate-300">Your edit · {fmtTime(outDur)}</span><span className="flex items-center gap-3"><span className="flex items-center gap-1"><i className="h-2 w-2 rounded-full bg-sky-400" />Footage</span><span className="flex items-center gap-1"><i className="h-2 w-2 rounded-full bg-amber-300" />Text</span><span className="flex items-center gap-1"><i className="h-2 w-2 rounded-full bg-orange-500" />Suspense</span><span className="flex items-center gap-1"><i className="h-2 w-2 rounded-full bg-white" />Zoom</span></span></div>
+            <OutputStrip plan={plan} onSeek={seekOut} />
           </div>
           {plan.removed.length > 0 && (
             <details className="ui-card group p-4">
@@ -622,32 +615,30 @@ const ReviewStage: React.FC<{
         <div className="space-y-4 ui-rise ui-rise-4">
           <DirectorNotes direction={direction} aiNote={aiNote} onReread={onReread} hasWords={analysis.words.length > 0} />
 
-          <div className="ui-card p-5">
-            <p className="text-xs font-medium text-slate-400">Editing style</p>
-            <div className="mt-2 ui-scroll-x -mx-1 flex gap-2 px-1 pb-1">
-              {RECIPES.map((r) => (
-                <button key={r.id} type="button" onClick={() => applyRecipe(r.id)} aria-pressed={recipe === r.id} className={`flex shrink-0 items-center gap-2 rounded-xl border px-3 py-2 text-[12.5px] font-semibold ${recipe === r.id ? 'border-violet-400/50 bg-violet-500/10 text-white' : 'border-white/[.08] text-slate-300 hover:border-white/15'}`}><r.icon className="h-4 w-4" />{r.name}</button>
+          <div className="ui-card p-4">
+            <p className="text-xs font-medium text-slate-400">Creator style</p>
+            <div className="mt-2"><StylePicker compact value={settings.style} detected={direction.niche} onPick={onStyle} /></div>
+          </div>
+
+          <div className="sticky top-[60px] z-20 -mx-1 rounded-2xl bg-[#07080d]/85 px-1 py-1 backdrop-blur xl:top-20">
+            <div className="ui-seg w-full" role="tablist" aria-label="Edit sections">
+              {([['footage', `Footage${plan.visuals.length ? ` · ${plan.visuals.length}` : ''}`], ['text', 'Text'], ['cuts', 'Cuts'], ['look', 'Look & sound']] as const).map(([k, l]) => (
+                <button key={k} type="button" role="tab" aria-selected={tab === k} aria-pressed={tab === k} onClick={() => setTab(k)}>{l}</button>
               ))}
             </div>
           </div>
 
-          <RecipeSection icon={Scissors} title="Cuts & pacing" defaultOpen>
-            <Row label="Pace" hint="How much breathing room stays between sentences">
-              <Seg value={settings.pace} options={[['natural', 'Natural'], ['tight', 'Tight'], ['snappy', 'Snappy']]} onChange={(v) => onSettings({ pace: v as AeSettings['pace'] })} />
-            </Row>
-            <Toggle label="Remove filler words" hint="um, uh, erm, hmm" checked={settings.removeFillers} onChange={(v) => onSettings({ removeFillers: v })} />
-            <Toggle label="Remove stutters & repeats" hint="“I I want”, broken-off words, repeated phrases" checked={settings.removeStutters} onChange={(v) => onSettings({ removeStutters: v })} />
-            <Toggle label="Remove flubbed retakes" hint={direction.retakes.length ? `${direction.retakes.length} found by the AI` : 'None found'} checked={settings.removeRetakes && direction.retakes.length > 0} onChange={(v) => onSettings({ removeRetakes: v })} disabled={!direction.retakes.length} />
-            <Toggle label="Also cut “you know”, “I mean”" hint="Only when spoken as filler" checked={settings.aggressiveFillers} onChange={(v) => onSettings({ aggressiveFillers: v })} />
-            <Toggle label="Punch-in on jump cuts" hint="Alternate framing hides every cut" checked={settings.punchIns} onChange={(v) => onSettings({ punchIns: v })} />
-          </RecipeSection>
-
+          {tab === 'footage' && (
+            <VisualsPanel plan={plan} direction={direction} analysis={analysis} settings={settings} replanning={replanning} onSettings={onSettings} onDirection={onDirection} outRef={outRef} onSeekOut={seekOut} />
+          )}
+          {tab === 'text' && (
+            <>
           <RecipeSection icon={Flame} title="Story, hook & suspense" defaultOpen>
             <Toggle label="Hook title" hint="First three seconds" checked={settings.hookTitle} onChange={(v) => onSettings({ hookTitle: v })} />
             {settings.hookTitle && <TextEdit value={direction.hookTitle} max={60} placeholder="Your on-screen hook" onCommit={(v) => onDirection({ hookTitle: v })} />}
             <Toggle label="Suspense build before the payoff" hint={direction.suspense ? 'Letterbox, push-in, riser, then a hit on the reveal' : 'No payoff moment found in this video'} checked={settings.suspense && !!direction.suspense} disabled={!direction.suspense} onChange={(v) => onSettings({ suspense: v })} />
             {settings.suspense && direction.suspense && <TextEdit value={direction.suspense.teaser} max={24} placeholder="WAIT FOR IT" onCommit={(v) => onDirection({ suspense: direction.suspense ? { ...direction.suspense, teaser: v } : null })} />}
-            <Toggle label="Key-point callouts" hint={direction.keyPoints.length ? `${direction.keyPoints.length} point${direction.keyPoints.length === 1 ? '' : 's'}` : 'None found'} checked={settings.keyPoints && direction.keyPoints.length > 0} disabled={!direction.keyPoints.length} onChange={(v) => onSettings({ keyPoints: v })} />
+            <Toggle label="Key-point titles" hint={direction.keyPoints.length ? `${direction.keyPoints.length} point${direction.keyPoints.length === 1 ? '' : 's'} · shown on the footage when it lands there` : 'None found'} checked={settings.keyPoints && direction.keyPoints.length > 0} disabled={!direction.keyPoints.length} onChange={(v) => onSettings({ keyPoints: v })} />
             {settings.keyPoints && direction.keyPoints.map((k, i) => (
               <div key={`${k.word}-${i}`} className="flex items-center gap-2">
                 <TextEdit value={k.label} max={48} placeholder="Callout" onCommit={(v) => onDirection({ keyPoints: direction.keyPoints.map((x, j) => (j === i ? { ...x, label: v } : x)) })} />
@@ -658,8 +649,7 @@ const ReviewStage: React.FC<{
             <Toggle label="Closing call to action" hint="Last seconds" checked={settings.cta} onChange={(v) => onSettings({ cta: v })} />
             {settings.cta && <TextEdit value={direction.cta} max={40} placeholder="Follow for part 2" onCommit={(v) => onDirection({ cta: v })} />}
           </RecipeSection>
-
-          <RecipeSection icon={Type} title="Captions">
+          <RecipeSection icon={Type} title="Captions" defaultOpen>
             <Row label="Style"><Seg value={settings.captions} options={[['pop', 'Word pop'], ['clean', 'Clean'], ['off', 'Off']]} onChange={(v) => onSettings({ captions: v as AeSettings['captions'] })} /></Row>
             <Row label="Highlight colour">
               <div className="flex flex-wrap gap-2">{ACCENTS.map((c) => <button key={c} type="button" aria-label={`Accent ${c}`} aria-pressed={settings.accent === c} onClick={() => onSettings({ accent: c })} className={`h-7 w-7 rounded-full border-2 ${settings.accent === c ? 'border-white scale-110' : 'border-transparent'}`} style={{ background: c }} />)}</div>
@@ -667,7 +657,37 @@ const ReviewStage: React.FC<{
             <Toggle label="Progress bar" hint="Keeps viewers to the end" checked={settings.progressBar} onChange={(v) => onSettings({ progressBar: v })} />
           </RecipeSection>
 
-          <RecipeSection icon={Palette} title="Picture & sound">
+          <RecipeSection icon={Type} title="Fix misheard words" defaultOpen={direction.corrections.length > 0}>
+            <p className="text-[12px] leading-snug text-slate-400">Speech-to-text can mishear names (for example “Mercy” for “Messi”). Fixes apply to every caption.</p>
+            {direction.corrections.map((c, i) => (
+              <div key={`${c.from}-${i}`} className="flex items-center gap-2 text-[13px]">
+                <span className="min-w-0 flex-1 truncate rounded-lg bg-white/[.04] px-2.5 py-2 text-slate-300 line-through decoration-rose-400/70">{c.from}</span>
+                <span className="text-slate-500">→</span>
+                <span className="min-w-0 flex-1 truncate rounded-lg bg-emerald-400/10 px-2.5 py-2 font-semibold text-emerald-200">{c.to}</span>
+                <button type="button" aria-label={`Undo fix for ${c.from}`} onClick={() => onDirection({ corrections: direction.corrections.filter((_, j) => j !== i) })} className="ui-icon-btn !h-9 !w-9 shrink-0"><X className="h-4 w-4" /></button>
+              </div>
+            ))}
+            <WordFix onAdd={(from, to) => onDirection({ corrections: [...direction.corrections.filter((c) => c.from.toLowerCase() !== from.toLowerCase()), { from, to }] })} />
+          </RecipeSection>
+            </>
+          )}
+          {tab === 'cuts' && (
+            <>
+          <RecipeSection icon={Scissors} title="Cuts & pacing" defaultOpen>
+            <Row label="Pace" hint="How much breathing room stays between sentences">
+              <Seg value={settings.pace} options={[['natural', 'Natural'], ['tight', 'Tight'], ['snappy', 'Snappy']]} onChange={(v) => onSettings({ pace: v as AeSettings['pace'] })} />
+            </Row>
+            <Toggle label="Remove filler words" hint="um, uh, erm, hmm" checked={settings.removeFillers} onChange={(v) => onSettings({ removeFillers: v })} />
+            <Toggle label="Remove stutters & repeats" hint="“I I want”, broken-off words, repeated phrases" checked={settings.removeStutters} onChange={(v) => onSettings({ removeStutters: v })} />
+            <Toggle label="Remove flubbed retakes" hint={direction.retakes.length ? `${direction.retakes.length} found by the AI` : 'None found'} checked={settings.removeRetakes && direction.retakes.length > 0} onChange={(v) => onSettings({ removeRetakes: v })} disabled={!direction.retakes.length} />
+            <Toggle label="Also cut “you know”, “I mean”" hint="Only when spoken as filler" checked={settings.aggressiveFillers} onChange={(v) => onSettings({ aggressiveFillers: v })} />
+            <Toggle label="Punch-in on jump cuts" hint="Alternate framing hides every cut" checked={settings.punchIns} onChange={(v) => onSettings({ punchIns: v })} />
+          </RecipeSection>
+            </>
+          )}
+          {tab === 'look' && (
+            <>
+          <RecipeSection icon={Palette} title="Picture & sound" defaultOpen>
             <Row label="Colour" hint="Auto exposure, white balance and contrast, plus a look">
               <Seg value={settings.look} options={[['natural', 'Natural'], ['vibrant', 'Vibrant'], ['cinematic', 'Cinematic'], ['moody', 'Moody'], ['warm', 'Warm'], ['none', 'Untouched']]} onChange={(v) => onSettings({ look: v as AeSettings['look'] })} />
             </Row>
@@ -682,6 +702,8 @@ const ReviewStage: React.FC<{
               <Seg value={settings.format} options={[['original', 'Original'], ['9:16', '9:16'], ['1:1', '1:1'], ['16:9', '16:9']]} onChange={(v) => onSettings({ format: v as AeSettings['format'] })} />
             </Row>
           </RecipeSection>
+            </>
+          )}
 
           <button type="button" onClick={onRender} disabled={replanning} className="w-full ui-btn ui-btn-signal ui-btn-lg"><Zap />Render final video · {fmtTime(outDur)}</button>
         </div>
@@ -767,6 +789,20 @@ const TextEdit: React.FC<{ value: string; max: number; placeholder: string; onCo
   return <input value={v} maxLength={max} placeholder={placeholder} onChange={(e) => setV(e.target.value)} onBlur={() => { if (v.trim() !== value) onCommit(v.trim()); }} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} className="ui-input !min-h-[38px] !py-2 text-[13.5px]" />;
 };
 
+const WordFix: React.FC<{ onAdd: (from: string, to: string) => void }> = ({ onAdd }) => {
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const ok = /^\S{1,30}$/.test(from.trim()) && /^\S{1,30}$/.test(to.trim()) && from.trim().toLowerCase() !== to.trim().toLowerCase();
+  return (
+    <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (ok) { onAdd(from.trim(), to.trim()); setFrom(''); setTo(''); } }}>
+      <input value={from} onChange={(e) => setFrom(e.target.value)} maxLength={30} placeholder="Heard" aria-label="Misheard word" className="ui-input !h-9 min-w-0 flex-1 !text-[13px]" />
+      <span className="text-slate-500">→</span>
+      <input value={to} onChange={(e) => setTo(e.target.value)} maxLength={30} placeholder="Should be" aria-label="Correct word" className="ui-input !h-9 min-w-0 flex-1 !text-[13px]" />
+      <button type="submit" disabled={!ok} className="ui-btn ui-btn-secondary ui-btn-sm shrink-0">Fix</button>
+    </form>
+  );
+};
+
 const SourceStrip: React.FC<{ plan: AePlan; onSeek: (t: number) => void }> = ({ plan, onSeek }) => {
   const D = Math.max(0.1, plan.sourceDuration);
   const pct = (t: number) => `${(Math.max(0, Math.min(D, t)) / D) * 100}%`;
@@ -779,12 +815,14 @@ const SourceStrip: React.FC<{ plan: AePlan; onSeek: (t: number) => void }> = ({ 
   );
 };
 
-const OutputStrip: React.FC<{ plan: AePlan }> = ({ plan }) => {
+const OutputStrip: React.FC<{ plan: AePlan; onSeek?: (t: number) => void }> = ({ plan, onSeek }) => {
   const D = Math.max(0.1, plan.frames / FPS);
   const pct = (t: number) => `${(Math.max(0, Math.min(D, t)) / D) * 100}%`;
   return (
-    <div className="ui-cutstrip mt-2" role="img" aria-label="Edited timeline with text, suspense and zoom moments">
+    <div className={`ui-cutstrip mt-2 ${onSeek ? 'cursor-pointer' : ''}`} role="img" aria-label="Edited timeline with footage, text, suspense and zoom moments"
+      onClick={onSeek ? (e) => { const r = (e.currentTarget as HTMLDivElement).getBoundingClientRect(); onSeek(((e.clientX - r.left) / r.width) * D); } : undefined}>
       {segmentTable(plan).map((s, i) => <div key={i} className="keep" style={{ left: pct(s.out), width: pct(s.e - s.s), opacity: s.zoom > 1 ? 1 : 0.7 }} />)}
+      {plan.visuals.map((v, i) => <div key={`v${i}`} className="absolute inset-y-[22%] rounded-sm bg-sky-400/80" style={{ left: pct(v.s), width: `max(4px, ${pct(v.e - v.s)})` }} title={v.label || v.media.credit} />)}
       {plan.fx.filter((f) => f.kind === 'suspense').map((f, i) => <div key={`s${i}`} className="absolute inset-y-0 bg-orange-500/55" style={{ left: pct(f.s), width: pct(f.e - f.s) }} />)}
       {plan.overlays.map((o, i) => <div key={`o${i}`} className="absolute top-0 h-2 rounded-b bg-amber-300" style={{ left: pct(o.s), width: `max(4px, ${pct(o.e - o.s)})` }} title={o.text} />)}
       {plan.fx.filter((f) => f.kind === 'emphasis').map((f, i) => <i key={`e${i}`} className="mark bg-white/90" style={{ left: pct(f.s) }} />)}
@@ -809,6 +847,7 @@ const EditPreview: React.FC<{ videoRef: React.MutableRefObject<HTMLVideoElement 
   const vertical = plan.height > plan.width * 1.1;
   const lines = useMemo(() => captionLines(plan.captions, vertical), [plan.captions, vertical]);
   const [out, setOut] = useState(0);
+  const [playing, setPlaying] = useState(false);
   const lastSet = useRef(0);
   useEffect(() => {
     let raf = 0;
@@ -828,21 +867,22 @@ const EditPreview: React.FC<{ videoRef: React.MutableRefObject<HTMLVideoElement 
           const bump = plan.fx.some((f) => f.kind === 'emphasis' && o >= f.s && o <= f.e) ? 1.07 : 1;
           const sus = plan.fx.find((f) => f.kind === 'suspense' && o >= f.s && o <= f.e);
           const push = sus ? 1 + 0.1 * Math.pow((o - sus.s) / Math.max(0.5, sus.e - sus.s), 1.6) : 1;
-          v.style.transform = `scale(${(seg.zoom * bump * push).toFixed(3)})`;
+          v.style.transform = `${speakerShift(plan, o)}scale(${(seg.zoom * bump * push).toFixed(3)})`;
           if (outRef) outRef.current = o;
-          if (performance.now() - lastSet.current > 70) { lastSet.current = performance.now(); setOut(o); }
+          if (performance.now() - lastSet.current > 70) { lastSet.current = performance.now(); setOut(o); setPlaying(!v.paused); }
         }
       } else if (v) v.style.transform = 'none';
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [mode, table, plan.fx, videoRef, outRef]);
+  }, [mode, table, plan, videoRef, outRef]);
 
   const line = mode === 'edit' && plan.settings.captions !== 'off' ? lines.find((l, i) => out >= l[0].s && out < (lines[i + 1] ? Math.min(lines[i + 1][0].s, l[l.length - 1].e + 0.35) : l[l.length - 1].e + 0.3)) : undefined;
   const overlays = mode === 'edit' ? plan.overlays.filter((o) => out >= o.s && out < o.e) : [];
   const suspense = mode === 'edit' && plan.fx.some((f) => f.kind === 'suspense' && out >= f.s && out < f.e);
-  const capScale = vertical ? 7.2 : (Math.min(plan.width, plan.height) / plan.width) * 7.2;
+  // Matched to the render (measured): CSS em ≈ 0.63 × the subtitle font size.
+  const capScale = vertical ? 6.5 : (Math.min(plan.width, plan.height) / plan.width) * 4.5;
   const accent = plan.settings.accent;
 
   return (
@@ -865,22 +905,23 @@ const EditPreview: React.FC<{ videoRef: React.MutableRefObject<HTMLVideoElement 
       </div>
       {mode === 'edit' && (
         <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
+          <VisualLayer plan={plan} out={out} playing={playing} capScale={capScale} />
           {suspense && <><div className="absolute inset-0 bg-black/35" /><div className="absolute inset-x-0 top-0 h-[7.5%] bg-black" /><div className="absolute inset-x-0 bottom-0 h-[7.5%] bg-black" /></>}
           {overlays.map((o, i) => o.kind === 'hook' ? (
-            <div key={i} className="absolute inset-x-0 top-[12%] flex justify-center px-[6%]"><span className="px-[3cqw] py-[1.2cqw] text-center font-black uppercase leading-[1.05] tracking-tight text-[#111]" style={{ background: accent, fontSize: `${capScale * 1.15}cqw` }}>{o.text}</span></div>
+            <div key={i} className="absolute inset-x-0 top-[12%] flex justify-center px-[6%]"><span className="px-[3cqw] py-[1.2cqw] text-center font-black uppercase leading-[1.05] tracking-tight text-[#111]" style={{ background: accent, fontSize: `${capScale * 1.42}cqw` }}>{o.text}</span></div>
           ) : o.kind === 'point' ? (
-            <div key={i} className="absolute left-[6%] top-[9%]"><span className="px-[2.2cqw] py-[1cqw] font-extrabold text-[#111]" style={{ background: accent, fontSize: `${capScale * 0.62}cqw` }}>{o.text}</span></div>
+            <div key={i} className="absolute left-[6%] top-[9%]"><span className="px-[2.2cqw] py-[1cqw] font-extrabold text-[#111]" style={{ background: accent, fontSize: `${capScale * 0.86}cqw` }}>{o.text}</span></div>
           ) : o.kind === 'teaser' ? (
-            <div key={i} className="absolute inset-0 grid grid-cols-1 place-items-center"><span className="font-black uppercase text-white" style={{ fontSize: `${capScale * 1.5}cqw`, textShadow: '0 0.4cqw 1.6cqw rgba(0,0,0,.8)', WebkitTextStroke: '0.25cqw #000' }}>{o.text}</span></div>
+            <div key={i} className="absolute inset-0 grid grid-cols-1 place-items-center"><span className="font-black uppercase text-white" style={{ fontSize: `${capScale * 1.42}cqw`, textShadow: '0 0.4cqw 1.6cqw rgba(0,0,0,.8)', WebkitTextStroke: '0.25cqw #000' }}>{o.text}</span></div>
           ) : (
-            <div key={i} className="absolute inset-x-0 bottom-[12%] flex justify-center"><span className="bg-white px-[2.4cqw] py-[1cqw] font-extrabold text-[#111]" style={{ fontSize: `${capScale * 0.58}cqw` }}>{o.text}</span></div>
+            <div key={i} className="absolute inset-x-0 bottom-[14%] flex justify-center"><span className="px-[2.6cqw] py-[1.2cqw] font-extrabold text-[#111]" style={{ background: accent, fontSize: `${capScale * 0.83}cqw` }}>{o.text}</span></div>
           ))}
           {line && (
-            <div className="absolute inset-x-[4%] flex flex-wrap justify-center gap-x-[1.6cqw] text-center" style={{ bottom: vertical ? '27%' : '9%' }}>
+            <div className="absolute inset-x-[4%] flex flex-wrap justify-center gap-x-[2.6cqw] text-center" style={{ bottom: vertical ? '27%' : '9%' }}>
               {line.map((w, k) => {
                 const active = out >= w.s && (k === line.length - 1 || out < line[k + 1].s);
                 const pop = plan.settings.captions === 'pop';
-                return <span key={k} className={pop ? 'font-black uppercase' : 'font-extrabold'} style={{ fontSize: `${capScale * (pop ? 1 : 0.8)}cqw`, color: pop && active ? accent : pop && w.hl ? '#7CFFB2' : '#fff', WebkitTextStroke: pop ? '0.32cqw #000' : '0.18cqw #000', paintOrder: 'stroke fill', textShadow: '0 0.4cqw 0.8cqw rgba(0,0,0,.55)', transform: pop && active ? 'scale(1.08)' : 'none', display: 'inline-block' }}>{w.t}</span>;
+                return <span key={k} className={pop ? 'font-black uppercase' : 'font-extrabold'} style={{ fontSize: `${capScale * (pop ? 1 : 0.84)}cqw`, color: pop && active ? accent : pop && w.hl ? '#7CFFB2' : '#fff', WebkitTextStroke: pop ? '0.32cqw #000' : '0.18cqw #000', paintOrder: 'stroke fill', textShadow: '0 0.4cqw 0.8cqw rgba(0,0,0,.55)', transform: pop && active ? 'scale(1.05)' : 'none', display: 'inline-block' }}>{w.t}</span>;
               })}
             </div>
           )}
@@ -940,12 +981,13 @@ const DoneStage: React.FC<{
   const pub = direction.publish;
   const connected = accounts.filter((a) => a.connected);
   const [platforms, setPlatforms] = useState<PlatformId[]>(connected.map((a) => a.id));
-  const [caption, setCaption] = useState([pub.caption, pub.hashtags.map((h) => `#${h}`).join(' ')].filter(Boolean).join('\n\n'));
+  const [caption, setCaption] = useState([pub.caption, pub.hashtags.map((h) => `#${h}`).join(' '), creditsFor(plan).required.length ? `Photo credits: ${creditsFor(plan).required.map((m) => `${m.credit} (${m.license})`).join(', ')}` : ''].filter(Boolean).join('\n\n'));
   const [posting, setPosting] = useState(false);
   const [writing, setWriting] = useState<'' | 'blog' | 'thread' | 'newsletter'>('');
   const [draft, setDraft] = useState<{ kind: string; title: string; markdown: string; metaDescription: string } | null>(null);
   const copy = (text: string, label: string) => { void navigator.clipboard?.writeText(text).then(() => onNotify(`${label} copied.`)).catch(() => onNotify('Copy failed — select the text instead.')); };
   const ratio: GeneratedVideo['aspectRatio'] = plan.height > plan.width * 1.1 ? '9:16' : plan.width > plan.height * 1.1 ? '16:9' : '1:1';
+  const credits = useMemo(() => creditsFor(plan), [plan]);
 
   const post = async () => {
     if (!platforms.length) return;
@@ -1012,6 +1054,9 @@ const DoneStage: React.FC<{
             )}
             {pub.description && <CopyBlock label="Description" text={pub.description} onCopy={copy} />}
             {pub.thumbnailText && <CopyBlock label="Thumbnail text" text={pub.thumbnailText} onCopy={copy} />}
+            {credits.all.length > 0 && (
+              <CopyBlock label={credits.required.length ? 'Footage credits (required for CC photos: paste in your description)' : 'Footage credits (optional, appreciated)'} text={credits.text} onCopy={copy} />
+            )}
             {!direction.titleOptions.length && !pub.description && <p className="mt-3 text-sm text-slate-400">The publish kit appears when your video has speech for the AI to read.</p>}
           </div>
 
