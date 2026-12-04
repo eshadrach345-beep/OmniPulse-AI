@@ -4229,6 +4229,7 @@ function buildAss(plan, part) {
     `Style: Teaser,Anton,${Math.round((vertical ? 150 : 118) * scale)},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,2,0,1,${Math.round(7 * scale)},${Math.round(4 * scale)},5,60,60,0,1`,
     `Style: Cta,Montserrat ExtraBold,${Math.round((vertical ? 92 : 58) * scale)},&H00101010,&H00101010,${assColor(accent)},${assColor(accent)},0,0,0,0,100,100,0,0,3,${Math.round(18 * scale)},0,2,60,60,${Math.round(H * (vertical ? 0.14 : 0.08))},1`,
     `Style: Label,Montserrat ExtraBold,${Math.round((vertical ? 100 : 62) * scale)},&H00101010,&H00101010,${assColor(accent)},${assColor(accent)},0,0,0,0,100,100,0,0,3,${Math.round(16 * scale)},0,5,40,40,0,1`,
+    `Style: Credit,Montserrat ExtraBold,${Math.max(14, Math.round((vertical ? 26 : 22) * scale))},&H00FFFFFF,&H00FFFFFF,&H00000000,&H99000000,0,0,0,0,100,100,0,0,1,${Math.max(1, Math.round(1.5 * scale))},${Math.max(1, Math.round(1 * scale))},3,10,10,10,1`,
     `Style: Shape,Arial,10,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1`,
     "",
     "[Events]",
@@ -4316,6 +4317,14 @@ function buildAss(plan, part) {
       y = Math.round(b.y + b.h + H * 0.035);
     }
     add(5, v.s, v.e, "Label", `{\\an5\\pos(${x},${y})${fresh ? "\\fad(140,160)\\fscx70\\fscy70\\t(0,170,\\fscx104\\fscy104)\\t(170,260,\\fscx100\\fscy100)" : "\\fad(0,160)"}}${t}`);
+  }
+  for (const v of plan.visuals || []) {
+    if (v.e <= from || v.s >= to || !v.media.attribution) continue;
+    const who = assEscape(`${v.media.kind === "video" ? "Video" : "Photo"}: ${v.media.credit} \xB7 ${v.media.license}`).slice(0, 70);
+    const b = visualBox(v.display, W, H);
+    const m = Math.round(Math.max(W, H) * 0.012);
+    const pos = v.display === "full" || v.display === "flash" ? `\\an9\\pos(${W - m},${Math.round(H * (vertical ? 0.075 : 0.04))})` : `\\an3\\pos(${b.x + b.w - m},${b.y + b.h - m})`;
+    add(6, v.s, v.e, "Credit", `{${pos}}${who}`);
   }
   if (plan.settings.progressBar && plan.frames > 0) {
     const total = plan.frames / AE_FPS;
@@ -4432,7 +4441,20 @@ function buildPartCommand(plan, partIndex, source, paths, opts = {}) {
     const bw = box.frame ? ev2(box.w - Math.max(4, W * 0.024)) : box.w;
     const bh = box.frame ? ev2(box.h - Math.max(4, W * 0.024)) : box.h;
     const chain = [];
-    if (v.media.kind === "photo") {
+    const mAspect = v.media.w > 0 && v.media.h > 0 ? v.media.w / v.media.h : 0;
+    const fit = !box.frame && mAspect > 0 && Math.max(mAspect / (bw / bh), bw / bh / mAspect) > 1.35;
+    let head = `[${input}:v:0]`;
+    if (fit) {
+      fc.push(
+        `[${input}:v:0]${v.media.kind === "video" ? `fps=${AE_FPS},` : ""}split=2[fa${j}][fb${j}]`,
+        // Blur at quarter size (cheap); the radius must fit the chroma plane of that small picture.
+        `[fa${j}]scale=${ev2(bw / 4)}:${ev2(bh / 4)}:force_original_aspect_ratio=increase,crop=${ev2(bw / 4)}:${ev2(bh / 4)},boxblur=${Math.max(1, Math.min(12, Math.floor(Math.min(bw, bh) / 16) - 1))}:2,eq=brightness=-0.12:saturation=1.1,scale=${bw}:${bh}[fbg${j}]`,
+        `[fb${j}]scale=${bw}:${bh}:force_original_aspect_ratio=decrease:flags=bicubic,setsar=1[ffg${j}]`,
+        `[fbg${j}][ffg${j}]overlay=(W-w)/2:(H-h)/2[fit${j}]`
+      );
+      head = `[fit${j}]`;
+      if (v.media.kind === "video") chain.push("tpad=stop_mode=clone:stop=-1");
+    } else if (v.media.kind === "photo") {
       const p = `clip((t+${n3(skip)})/${n3(Math.max(0.5, full))},0,1)`;
       const prog = v.cue % 2 ? `(1-${p})` : p;
       chain.push(`scale=${ev2(bw * 1.14)}:${ev2(bh * 1.14)}:force_original_aspect_ratio=increase:flags=bicubic`, `crop=${bw}:${bh}:x='(iw-ow)*${prog}':y='(ih-oh)*(0.35+0.3*${prog})'`);
@@ -4453,7 +4475,7 @@ function buildPartCommand(plan, partIndex, source, paths, opts = {}) {
     if (fadeIn) chain.push(`fade=t=in:st=0:d=${n3(fadeIn)}:alpha=1`);
     if (fadeOut && d > fadeIn + fadeOut) chain.push(`fade=t=out:st=${n3(d - fadeOut)}:d=${n3(fadeOut)}:alpha=1`);
     chain.push(`setpts=PTS+${n3(a)}/TB`);
-    fc.push(`[${input}:v:0]${chain.join(",")}[ov${j}]`);
+    fc.push(`${head}${chain.join(",")}[ov${j}]`);
     const en = `enable='between(t,${n3(a)},${n3(b)})'`;
     if (box.speaker) {
       const sp = box.speaker;
@@ -4621,11 +4643,11 @@ Return ONLY JSON with this shape:
 "retakes":[{"fromLine":4,"fromPhrase":"exact words","toLine":4,"toPhrase":"exact words","reason":"why this is a flubbed take that is repeated better later"}],
 "cta":"short closing call to action, max 5 words, or empty",
 "niche":"one of: sports, business, story, education, lifestyle, podcast, motivation, comedy",
-"visuals":[{"line":6,"phrase":"exact words where the cutaway starts","query":"2-5 English words for a free stock footage search","alt":"broader backup search","kind":"video or photo","display":"full, split, card, pip or flash","label":"optional 2-4 word title, or empty"}],
+"visuals":[{"line":6,"phrase":"exact words where the cutaway starts","query":"2-6 English words: the real subject, by name when there is one","named":true,"alt":"generic real-life scene, no names","kind":"photo or video","display":"full, split, card, pip or flash","label":"optional 2-4 word title, or empty"}],
 "corrections":[{"from":"misheard word exactly as in the transcript","to":"the correct word"}],
 "publish":{"caption":"post caption, 1-3 sentences","hashtags":["5-8 tags without #"],"description":"YouTube-style description, 2-4 sentences","thumbnailText":"max 4 words","blogTitle":"title for a blog post based on this video","blogOutline":["4-6 section headings"]},
 "critique":{"hook":1-10,"clarity":1-10,"pacing":1-10,"notes":["2-4 specific, actionable notes for the creator's next take"]}}
-Visuals: about ${visualCount} cutaways of REAL footage that shows what is being said: a concrete thing, place, action, number or feeling, or a change of idea. Never in the first 3 seconds. Write "query" as what a camera would actually see, e.g. "soccer player free kick stadium", "crowd cheering stadium night", "hands counting cash". Never use names of real people, celebrities, teams, clubs, brands, logos, films or characters in a query: describe a generic real-life equivalent instead, because stock libraries only hold generic, licensed footage. Prefer "video"; use "photo" only for still things. display: "full" covers the screen (default), "split" shows it while the speaker stays visible (good for explaining), "card" a framed photo pop, "pip" a small window (reactions), "flash" a half-second hit on a punchline.
+Visuals: about ${visualCount} cutaways of REAL photos or clips that show exactly what is being said: the person, team, place, object or event named, or a concrete thing, action or feeling. Never in the first 3 seconds. They are searched in Wikimedia Commons (real, freely licensed photos and clips of public figures, stadiums, cities, trophies, events) and stock libraries. When the line is about a specific real subject, "query" names it exactly and "named" is true, e.g. "Lionel Messi", "Lionel Messi World Cup trophy", "Camp Nou stadium", "FIFA World Cup Trophy", "Lagos Third Mainland Bridge". Otherwise "query" describes what a camera would see and "named" is false, e.g. "crowd cheering stadium night", "hands counting cash". "alt" is always a generic scene with no names, e.g. "soccer player free kick". Never ask for logos or crests. Use "photo" for people and named subjects (real photos are far more common than clips), "video" for actions and scenes. display: "full" covers the screen (default), "split" shows it while the speaker stays visible (good for explaining), "card" a framed photo pop, "pip" a small window (reactions), "flash" a half-second hit on a punchline.
 Corrections: only words the speech-to-text clearly misheard (names, places, brands, jargon), when the context makes the right word certain, e.g. {"from":"Mercy","to":"Messi"} in a video about football. Single words only. Otherwise an empty list.
 Rules: keyPoints max 5 and only for genuinely distinct points; a callout label must say the point itself in the fewest words (lead with the number or verb, no filler like "the importance of", never a copied sentence, never repeat the spoken caption); emphasis max 10 (numbers, strong claims, punchlines); suspense only if the video truly builds to a payoff (start 2-6 seconds before the reveal), otherwise null; retakes only when a sentence is clearly restarted or repeated because of a mistake, and only remove the worse earlier attempt; never remove more than a few lines in total.
 
@@ -4695,7 +4717,8 @@ function sanitizeDirection(raw, words2) {
       alt: cleanQuery(v?.alt),
       label: text(v?.label, 40),
       display: oneOf(v?.display, [...AE_DISPLAYS, "auto"], "auto"),
-      kind: oneOf(v?.kind, ["video", "photo", "any"], "video")
+      kind: oneOf(v?.kind, ["video", "photo", "any"], "video"),
+      ...typeof v?.named === "boolean" ? { named: v.named } : {}
     })).filter((v) => v.word != null && v.query),
     corrections: sanitizeCorrections(raw.corrections, words2),
     niche: oneOf(text(raw.niche, 20).toLowerCase(), AE_STYLE_IDS, "auto"),
@@ -4741,7 +4764,7 @@ var httpsOrEmpty = (v) => {
 };
 function sanitizeMedia(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const provider = oneOf(raw.provider, ["pexels", "pixabay", "openverse", "library"], "pexels");
+  const provider = oneOf(raw.provider, ["wikimedia", "pexels", "pixabay", "openverse", "library"], "pexels");
   const src = text(raw.src, 600);
   if (provider === "library") {
     if (!/^asset:[A-Za-z0-9_-]{4,80}$/.test(src)) return null;
@@ -4779,6 +4802,7 @@ function sanitizeCue(raw, idx) {
   else if (raw?.media !== void 0) cue.media = sanitizeMedia(raw.media);
   if (raw?.off) cue.off = true;
   if (raw?.user) cue.user = true;
+  if (typeof raw?.named === "boolean") cue.named = raw.named;
   return cue;
 }
 function sanitizeSettings(raw) {
@@ -5340,7 +5364,8 @@ import { waitUntil } from "@vercel/functions";
 
 // server/lib/stock.ts
 var env = (k) => (process.env[k] || "").trim();
-var stockProviders = () => ({ pexels: !!env("PEXELS_API_KEY"), pixabay: !!env("PIXABAY_API_KEY"), openverse: env("OPENVERSE_DISABLED") !== "true" });
+var stockProviders = () => ({ pexels: !!env("PEXELS_API_KEY"), pixabay: !!env("PIXABAY_API_KEY"), openverse: env("OPENVERSE_DISABLED") !== "true", wikimedia: env("WIKIMEDIA_DISABLED") !== "true" });
+var UA = "OmniPulse-AutoEdit/1.0 (https://omnipulseai.us.ci; support@omnipulseai.us.ci)";
 var memory = /* @__PURE__ */ new Map();
 var DAY = 24 * 36e5;
 async function cached(key, cache, load) {
@@ -5358,7 +5383,7 @@ async function cached(key, cache, load) {
   return items;
 }
 async function getJson(url, headers = {}, timeoutMs = 7e3) {
-  const r = await fetch(url, { headers: { Accept: "application/json", "User-Agent": "OmniPulse-AutoEdit/1.0", ...headers }, signal: AbortSignal.timeout(timeoutMs) });
+  const r = await fetch(url, { headers: { Accept: "application/json", "User-Agent": UA, ...headers }, signal: AbortSignal.timeout(timeoutMs) });
   if (!r.ok) {
     const e = new Error(`STOCK_HTTP_${r.status}`);
     e.status = r.status;
@@ -5471,12 +5496,12 @@ async function pixabayPhotos(q, o, perPage, page) {
 }
 async function openversePhotos(q, o, perPage, page) {
   const aspect = o === "portrait" ? "tall" : o === "landscape" ? "wide" : "square";
-  const d = await getJson(`https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&license=cc0,pdm,by&source=flickr,wikimedia&aspect_ratio=${aspect}&page_size=${Math.min(20, perPage)}&page=${page}&mature=false`);
+  const d = await getJson(`https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&license=cc0,pdm,by,by-sa&source=flickr,wikimedia&aspect_ratio=${aspect}&page_size=${Math.min(20, perPage)}&page=${page}&mature=false`);
   return (Array.isArray(d?.results) ? d.results : []).map((r) => {
     const src = String(r.url || "");
     if (!isAllowedMediaUrl(src) || !/\.(jpe?g|png|webp)(\?|$)/i.test(src)) return null;
     const lic = String(r.license || "").toLowerCase();
-    const label = lic === "cc0" ? "CC0 (public domain)" : lic === "pdm" ? "Public domain" : `CC BY ${r.license_version || ""}`.trim();
+    const label = lic === "cc0" ? "CC0 (public domain)" : lic === "pdm" ? "Public domain" : `${lic === "by-sa" ? "CC BY-SA" : "CC BY"} ${r.license_version || ""}`.trim();
     return {
       provider: "openverse",
       id: `openverse-${r.id}`,
@@ -5491,9 +5516,66 @@ async function openversePhotos(q, o, perPage, page) {
       creditUrl: String(r.creator_url || ""),
       pageUrl: String(r.foreign_landing_url || ""),
       license: label,
-      attribution: lic === "by"
+      attribution: lic === "by" || lic === "by-sa"
     };
   }).filter(Boolean);
+}
+var stripHtml = (v) => String(v || "").replace(/<[^>]*>/g, " ").replace(/&[a-z#0-9]+;/gi, " ").replace(/\s+/g, " ").trim();
+var NOT_FOOTAGE = /logo|crest|badge|emblem|coat of arms|flag of|map of|locator|signature|icon|diagram|chart|graph|svg|kit\b|uniform template|autograph/i;
+async function commonsSearch(q, kind, perPage, page) {
+  const filter = kind === "photo" ? "filetype:bitmap" : "filetype:video";
+  const params = new URLSearchParams({
+    action: "query",
+    format: "json",
+    formatversion: "2",
+    generator: "search",
+    gsrnamespace: "6",
+    gsrsearch: `${q} ${filter}`,
+    gsrlimit: String(Math.min(30, perPage * 2)),
+    gsroffset: String((page - 1) * perPage * 2),
+    prop: "imageinfo",
+    iiprop: "url|size|mime|extmetadata",
+    iiurlwidth: kind === "photo" ? "1280" : "640",
+    iiextmetadatafilter: "LicenseShortName|Artist|Credit|AttributionRequired",
+    origin: "*"
+  });
+  const d = await getJson(`https://commons.wikimedia.org/w/api.php?${params}`, {}, 8e3);
+  const pages = Array.isArray(d?.query?.pages) ? [...d.query.pages].sort((a, b) => (a.index || 0) - (b.index || 0)) : [];
+  const out = [];
+  for (const p of pages) {
+    const ii = p?.imageinfo?.[0];
+    const title = String(p?.title || "");
+    if (!ii || NOT_FOOTAGE.test(title)) continue;
+    const mime = String(ii.mime || "");
+    if (kind === "photo" && !/^image\/(jpeg|png|webp)$/.test(mime)) continue;
+    if (kind === "video" && !/^video\/webm$/.test(mime)) continue;
+    if (kind === "video" && Number(ii.size) > 300 * 1024 ** 2) continue;
+    if (kind === "photo" && (Number(ii.width) < 640 || Number(ii.height) < 480)) continue;
+    const lic = stripHtml(ii.extmetadata?.LicenseShortName?.value);
+    const pd = /public domain|^pd\b|^pd-|cc0|no restrictions/i.test(lic);
+    if (!pd && !/^cc[ -]by(-sa)?([ -]\d|$)/i.test(lic)) continue;
+    const src = kind === "photo" ? String(ii.thumburl || ii.url || "") : String(ii.url || "");
+    if (!isAllowedMediaUrl(src)) continue;
+    const artist = stripHtml(ii.extmetadata?.Artist?.value) || stripHtml(ii.extmetadata?.Credit?.value) || "Wikimedia Commons contributor";
+    out.push({
+      provider: "wikimedia",
+      id: `wikimedia-${p.pageid}`,
+      kind,
+      src,
+      thumb: String(ii.thumburl || ""),
+      preview: kind === "photo" ? String(ii.thumburl || src) : src,
+      w: Number(kind === "photo" ? ii.thumbwidth || ii.width : ii.width) || 0,
+      h: Number(kind === "photo" ? ii.thumbheight || ii.height : ii.height) || 0,
+      duration: Number(ii.duration) || 0,
+      credit: artist.slice(0, 80),
+      creditUrl: "",
+      pageUrl: String(ii.descriptionurl || ""),
+      license: lic.slice(0, 40) || "Public domain",
+      attribution: !pd
+    });
+    if (out.length >= perPage) break;
+  }
+  return out;
 }
 async function searchStock(q, opts) {
   const query = cleanQuery(q);
@@ -5504,17 +5586,19 @@ async function searchStock(q, opts) {
   if (!query) return { items: [], providers: [], note: "Type what you want to see." };
   const jobs = [];
   const key = (p) => `${p}:${opts.kind}:${opts.orientation}:${want >= 1e3 ? "hd" : "sd"}:${page}:${perPage}:${query.toLowerCase()}`;
+  const only = opts.sources;
+  const use = (name) => have[name] && (!only || only.includes(name));
   if (opts.kind === "video") {
-    if (have.pexels) jobs.push({ name: "Pexels", run: () => cached(key("pexels"), opts.cache, () => pexelsVideos(query, opts.orientation, want, perPage, page)) });
-    if (have.pixabay) jobs.push({ name: "Pixabay", run: () => cached(key("pixabay"), opts.cache, () => pixabayVideos(query, want, perPage, page)) });
+    if (use("wikimedia")) jobs.push({ name: "Wikimedia Commons", run: () => cached(key("wikimedia"), opts.cache, () => commonsSearch(query, "video", perPage, page)) });
+    if (use("pexels")) jobs.push({ name: "Pexels", run: () => cached(key("pexels"), opts.cache, () => pexelsVideos(query, opts.orientation, want, perPage, page)) });
+    if (use("pixabay")) jobs.push({ name: "Pixabay", run: () => cached(key("pixabay"), opts.cache, () => pixabayVideos(query, want, perPage, page)) });
   } else {
-    if (have.pexels) jobs.push({ name: "Pexels", run: () => cached(key("pexels"), opts.cache, () => pexelsPhotos(query, opts.orientation, perPage, page)) });
-    if (have.pixabay) jobs.push({ name: "Pixabay", run: () => cached(key("pixabay"), opts.cache, () => pixabayPhotos(query, opts.orientation, perPage, page)) });
-    if (have.openverse) jobs.push({ name: "Openverse", run: () => cached(key("openverse"), opts.cache, () => openversePhotos(query, opts.orientation, perPage, page)) });
+    if (use("wikimedia")) jobs.push({ name: "Wikimedia Commons", run: () => cached(key("wikimedia"), opts.cache, () => commonsSearch(query, "photo", perPage, page)) });
+    if (use("openverse")) jobs.push({ name: "Openverse", run: () => cached(key("openverse"), opts.cache, () => openversePhotos(query, opts.orientation, perPage, page)) });
+    if (use("pexels")) jobs.push({ name: "Pexels", run: () => cached(key("pexels"), opts.cache, () => pexelsPhotos(query, opts.orientation, perPage, page)) });
+    if (use("pixabay")) jobs.push({ name: "Pixabay", run: () => cached(key("pixabay"), opts.cache, () => pixabayPhotos(query, opts.orientation, perPage, page)) });
   }
-  if (!jobs.length) {
-    return { items: [], providers: [], note: opts.kind === "video" ? "Real video footage needs a free Pexels or Pixabay API key on the server (PEXELS_API_KEY or PIXABAY_API_KEY). Photos still work." : "No photo library is available right now." };
-  }
+  if (!jobs.length) return { items: [], providers: [], note: "No footage library is available right now." };
   const settled = await Promise.allSettled(jobs.map((j) => j.run()));
   const lists = settled.map((r, i) => {
     if (r.status === "rejected") console.warn("stock search failed", jobs[i].name, r.reason?.status || r.reason?.message);
@@ -5533,12 +5617,12 @@ async function searchStock(q, opts) {
   return {
     items,
     providers: jobs.map((j) => j.name),
-    note: !items.length ? failed === jobs.length ? "The footage libraries are busy right now. Try again in a minute." : "Nothing found. Try simpler words, like \u201Ccity street at night\u201D." : opts.kind === "video" && !have.pexels && !have.pixabay ? "Add PEXELS_API_KEY for real video footage." : ""
+    note: !items.length ? failed === jobs.length ? "The footage libraries are busy right now. Try again in a minute." : opts.kind === "video" ? "No free-to-use clips of this. Try Photos (real photos are far more common), or upload your own clip." : "Nothing found. Try the full name, or simpler words." : ""
   };
 }
 function chooseMedia(items, used, minSeconds) {
   const fresh = items.filter((m) => !used.has(m.id));
-  return fresh.find((m) => m.kind === "photo" || m.duration >= minSeconds) || fresh[0] || null;
+  return fresh.find((m) => m.kind === "photo" || m.duration === 0 || m.duration >= minSeconds) || fresh[0] || null;
 }
 async function fillVisualMedia(direction, opts) {
   const todo = direction.visuals.map((c, i) => ({ c, i })).filter(({ c }) => c.media === void 0 && !c.off && c.query);
@@ -5546,17 +5630,25 @@ async function fillVisualMedia(direction, opts) {
   const used = new Set(direction.visuals.map((c) => c.media?.id).filter(Boolean));
   const deadline = Date.now() + (opts.budgetMs ?? 14e3);
   const have = stockProviders();
-  const videoOk = have.pexels || have.pixabay;
+  const stockOk = have.pexels || have.pixabay;
   const findFor = async (cue) => {
+    const named = cue.named ?? new RegExp("\\s\\p{Lu}|^\\p{Lu}\\p{Ll}+\\s\\p{Lu}", "u").test(cue.query);
     const order = [];
-    const wantPhoto = cue.kind === "photo" || !videoOk;
-    for (const q of [cue.query, cue.alt].filter(Boolean)) {
-      if (!wantPhoto) order.push([q, "video"]);
-      order.push([q, "photo"]);
+    const q = cue.query, alt = cue.alt;
+    if (named) {
+      if (cue.kind !== "photo") order.push([q, "video", ["wikimedia"]]);
+      order.push([q, "photo", ["wikimedia", "openverse"]]);
+      if (alt && stockOk && cue.kind !== "photo") order.push([alt, "video", ["pexels", "pixabay"]]);
+      if (alt) order.push([alt, "photo", ["wikimedia", "openverse", "pexels", "pixabay"]]);
+    } else {
+      for (const x of [q, alt].filter(Boolean)) {
+        if (stockOk && cue.kind !== "photo") order.push([x, "video", ["pexels", "pixabay"]]);
+        order.push([x, "photo", ["wikimedia", "openverse", "pexels", "pixabay"]]);
+      }
     }
-    for (const [q, kind] of order) {
+    for (const [query, kind, sources] of order) {
       if (Date.now() > deadline) return null;
-      const r = await searchStock(q, { kind, orientation: opts.orientation, wantShort: opts.wantShort, perPage: 8, cache: opts.cache }).catch(() => null);
+      const r = await searchStock(query, { kind, orientation: opts.orientation, wantShort: opts.wantShort, perPage: 8, cache: opts.cache, sources }).catch(() => null);
       const pick = r ? chooseMedia(r.items, used, 3) : null;
       if (pick) {
         used.add(pick.id);
@@ -10548,8 +10640,8 @@ var autoEditPlan = async ({ req, res, body }) => {
     const size = outputSize(probe, settings.format);
     const budgetMs = Math.max(3e3, 5e4 - (Date.now() - started));
     await fillVisualMedia(direction, { orientation: aeOrientation(size.width, size.height), wantShort: Math.min(size.width, size.height), cache: aeStockCache, budgetMs }).catch((e) => console.error("auto-edit footage search failed", e?.message));
-    const have = stockProviders();
-    if (!have.pexels && !have.pixabay) stockNote = "Cutaways use free photos for now. Add a free PEXELS_API_KEY in Vercel to get real video footage.";
+    const missing = direction.visuals.filter((c) => !c.off && c.media === null).length;
+    if (missing) stockNote = `${missing} cutaway${missing === 1 ? "" : "s"} had no free-to-use footage. Open Footage to pick a photo or upload your own.`;
   }
   const plan = planAutoEdit({ jobId, assetId: asset.id, analysis, settings, direction, partSeconds: Number(body.partSeconds) > 0 ? Math.min(12, Math.max(2, Number(body.partSeconds))) : void 0 });
   if (stockNote && !aiNote) aiNote = stockNote;

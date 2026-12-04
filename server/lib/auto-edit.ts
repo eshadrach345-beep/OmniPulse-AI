@@ -52,7 +52,7 @@ export const AE_STYLES: Record<Exclude<AeStyleId, 'auto'>, { name: string; gap: 
 
 /** A picture or clip used as a cutaway. `src` is what the renderer fetches: an allow-listed https URL or `asset:<id>`. */
 export interface AeMedia {
-  provider: 'pexels' | 'pixabay' | 'openverse' | 'library';
+  provider: 'wikimedia' | 'pexels' | 'pixabay' | 'openverse' | 'library';
   id: string;
   kind: 'video' | 'photo';
   src: string;
@@ -80,6 +80,8 @@ export interface AeVisualCue {
   media?: AeMedia | null;
   off?: boolean;
   user?: boolean;
+  /** The query names a specific real person, team, place, object or event (searched in real archives first). */
+  named?: boolean;
 }
 /** A placed cutaway in output time. `cue` indexes direction.visuals. */
 export interface AeVisual { s: number; e: number; display: AeDisplay; label: string; media: AeMedia; cue: number; start: number }
@@ -767,6 +769,7 @@ export function buildAss(plan: AePlan, part: AePart): string {
     `Style: Teaser,Anton,${Math.round((vertical ? 150 : 118) * scale)},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,2,0,1,${Math.round(7 * scale)},${Math.round(4 * scale)},5,60,60,0,1`,
     `Style: Cta,Montserrat ExtraBold,${Math.round((vertical ? 92 : 58) * scale)},&H00101010,&H00101010,${assColor(accent)},${assColor(accent)},0,0,0,0,100,100,0,0,3,${Math.round(18 * scale)},0,2,60,60,${Math.round(H * (vertical ? 0.14 : 0.08))},1`,
     `Style: Label,Montserrat ExtraBold,${Math.round((vertical ? 100 : 62) * scale)},&H00101010,&H00101010,${assColor(accent)},${assColor(accent)},0,0,0,0,100,100,0,0,3,${Math.round(16 * scale)},0,5,40,40,0,1`,
+    `Style: Credit,Montserrat ExtraBold,${Math.max(14, Math.round((vertical ? 26 : 22) * scale))},&H00FFFFFF,&H00FFFFFF,&H00000000,&H99000000,0,0,0,0,100,100,0,0,1,${Math.max(1, Math.round(1.5 * scale))},${Math.max(1, Math.round(1 * scale))},3,10,10,10,1`,
     `Style: Shape,Arial,10,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1`,
     '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
   ];
@@ -849,6 +852,17 @@ export function buildAss(plan: AePlan, part: AePart): string {
     if (v.display === 'split') { if (vertical) y = b.h; else { x = Math.round(b.w / 2); y = Math.round(H * 0.86); } }
     else if (v.display === 'card' || v.display === 'pip') { x = Math.round(b.x + b.w / 2); y = Math.round(b.y + b.h + H * 0.035); }
     add(5, v.s, v.e, 'Label', `{\\an5\\pos(${x},${y})${fresh ? '\\fad(140,160)\\fscx70\\fscy70\\t(0,170,\\fscx104\\fscy104)\\t(170,260,\\fscx100\\fscy100)' : '\\fad(0,160)'}}${t}`);
+  }
+
+  // On-screen credit for Creative Commons footage that requires attribution (also added to the post caption).
+  for (const v of plan.visuals || []) {
+    if (v.e <= from || v.s >= to || !v.media.attribution) continue;
+    const who = assEscape(`${v.media.kind === 'video' ? 'Video' : 'Photo'}: ${v.media.credit} · ${v.media.license}`).slice(0, 70);
+    const b = visualBox(v.display, W, H);
+    const m = Math.round(Math.max(W, H) * 0.012);
+    // Full screen: top-right (the bottom and right edge are covered by the apps' own buttons). Otherwise inside the footage.
+    const pos = v.display === 'full' || v.display === 'flash' ? `\\an9\\pos(${W - m},${Math.round(H * (vertical ? 0.075 : 0.04))})` : `\\an3\\pos(${b.x + b.w - m},${b.y + b.h - m})`;
+    add(6, v.s, v.e, 'Credit', `{${pos}}${who}`);
   }
 
   // Progress bar across the whole video.
@@ -983,7 +997,19 @@ export function buildPartCommand(plan: AePlan, partIndex: number, source: string
     const bw = box.frame ? ev2(box.w - Math.max(4, W * 0.024)) : box.w;
     const bh = box.frame ? ev2(box.h - Math.max(4, W * 0.024)) : box.h;
     const chain: string[] = [];
-    if (v.media.kind === 'photo') {
+    const mAspect = v.media.w > 0 && v.media.h > 0 ? v.media.w / v.media.h : 0;
+    const fit = !box.frame && mAspect > 0 && Math.max(mAspect / (bw / bh), (bw / bh) / mAspect) > 1.35;
+    let head = `[${input}:v:0]`;
+    if (fit) {
+      // A landscape photo in a vertical frame: show all of it (faces stay in shot) over a blurred, darkened fill.
+      fc.push(`[${input}:v:0]${v.media.kind === 'video' ? `fps=${AE_FPS},` : ''}split=2[fa${j}][fb${j}]`,
+        // Blur at quarter size (cheap); the radius must fit the chroma plane of that small picture.
+        `[fa${j}]scale=${ev2(bw / 4)}:${ev2(bh / 4)}:force_original_aspect_ratio=increase,crop=${ev2(bw / 4)}:${ev2(bh / 4)},boxblur=${Math.max(1, Math.min(12, Math.floor(Math.min(bw, bh) / 16) - 1))}:2,eq=brightness=-0.12:saturation=1.1,scale=${bw}:${bh}[fbg${j}]`,
+        `[fb${j}]scale=${bw}:${bh}:force_original_aspect_ratio=decrease:flags=bicubic,setsar=1[ffg${j}]`,
+        `[fbg${j}][ffg${j}]overlay=(W-w)/2:(H-h)/2[fit${j}]`);
+      head = `[fit${j}]`;
+      if (v.media.kind === 'video') chain.push('tpad=stop_mode=clone:stop=-1');
+    } else if (v.media.kind === 'photo') {
       // Slow pan across the photo (alternating direction) so a still never looks frozen.
       const p = `clip((t+${n3(skip)})/${n3(Math.max(0.5, full))},0,1)`;
       const prog = v.cue % 2 ? `(1-${p})` : p;
@@ -1002,7 +1028,7 @@ export function buildPartCommand(plan: AePlan, partIndex: number, source: string
     if (fadeIn) chain.push(`fade=t=in:st=0:d=${n3(fadeIn)}:alpha=1`);
     if (fadeOut && d > fadeIn + fadeOut) chain.push(`fade=t=out:st=${n3(d - fadeOut)}:d=${n3(fadeOut)}:alpha=1`);
     chain.push(`setpts=PTS+${n3(a)}/TB`);
-    fc.push(`[${input}:v:0]${chain.join(',')}[ov${j}]`);
+    fc.push(`${head}${chain.join(',')}[ov${j}]`);
     const en = `enable='between(t,${n3(a)},${n3(b)})'`;
     if (box.speaker) {
       // Split screen: the speaker's face moves into the other half while the footage fills this one.
@@ -1108,11 +1134,11 @@ Return ONLY JSON with this shape:
 "retakes":[{"fromLine":4,"fromPhrase":"exact words","toLine":4,"toPhrase":"exact words","reason":"why this is a flubbed take that is repeated better later"}],
 "cta":"short closing call to action, max 5 words, or empty",
 "niche":"one of: sports, business, story, education, lifestyle, podcast, motivation, comedy",
-"visuals":[{"line":6,"phrase":"exact words where the cutaway starts","query":"2-5 English words for a free stock footage search","alt":"broader backup search","kind":"video or photo","display":"full, split, card, pip or flash","label":"optional 2-4 word title, or empty"}],
+"visuals":[{"line":6,"phrase":"exact words where the cutaway starts","query":"2-6 English words: the real subject, by name when there is one","named":true,"alt":"generic real-life scene, no names","kind":"photo or video","display":"full, split, card, pip or flash","label":"optional 2-4 word title, or empty"}],
 "corrections":[{"from":"misheard word exactly as in the transcript","to":"the correct word"}],
 "publish":{"caption":"post caption, 1-3 sentences","hashtags":["5-8 tags without #"],"description":"YouTube-style description, 2-4 sentences","thumbnailText":"max 4 words","blogTitle":"title for a blog post based on this video","blogOutline":["4-6 section headings"]},
 "critique":{"hook":1-10,"clarity":1-10,"pacing":1-10,"notes":["2-4 specific, actionable notes for the creator's next take"]}}
-Visuals: about ${visualCount} cutaways of REAL footage that shows what is being said: a concrete thing, place, action, number or feeling, or a change of idea. Never in the first 3 seconds. Write "query" as what a camera would actually see, e.g. "soccer player free kick stadium", "crowd cheering stadium night", "hands counting cash". Never use names of real people, celebrities, teams, clubs, brands, logos, films or characters in a query: describe a generic real-life equivalent instead, because stock libraries only hold generic, licensed footage. Prefer "video"; use "photo" only for still things. display: "full" covers the screen (default), "split" shows it while the speaker stays visible (good for explaining), "card" a framed photo pop, "pip" a small window (reactions), "flash" a half-second hit on a punchline.
+Visuals: about ${visualCount} cutaways of REAL photos or clips that show exactly what is being said: the person, team, place, object or event named, or a concrete thing, action or feeling. Never in the first 3 seconds. They are searched in Wikimedia Commons (real, freely licensed photos and clips of public figures, stadiums, cities, trophies, events) and stock libraries. When the line is about a specific real subject, "query" names it exactly and "named" is true, e.g. "Lionel Messi", "Lionel Messi World Cup trophy", "Camp Nou stadium", "FIFA World Cup Trophy", "Lagos Third Mainland Bridge". Otherwise "query" describes what a camera would see and "named" is false, e.g. "crowd cheering stadium night", "hands counting cash". "alt" is always a generic scene with no names, e.g. "soccer player free kick". Never ask for logos or crests. Use "photo" for people and named subjects (real photos are far more common than clips), "video" for actions and scenes. display: "full" covers the screen (default), "split" shows it while the speaker stays visible (good for explaining), "card" a framed photo pop, "pip" a small window (reactions), "flash" a half-second hit on a punchline.
 Corrections: only words the speech-to-text clearly misheard (names, places, brands, jargon), when the context makes the right word certain, e.g. {"from":"Mercy","to":"Messi"} in a video about football. Single words only. Otherwise an empty list.
 Rules: keyPoints max 5 and only for genuinely distinct points; a callout label must say the point itself in the fewest words (lead with the number or verb, no filler like "the importance of", never a copied sentence, never repeat the spoken caption); emphasis max 10 (numbers, strong claims, punchlines); suspense only if the video truly builds to a payoff (start 2-6 seconds before the reveal), otherwise null; retakes only when a sentence is clearly restarted or repeated because of a mistake, and only remove the worse earlier attempt; never remove more than a few lines in total.
 
@@ -1178,6 +1204,7 @@ export function sanitizeDirection(raw: any, words: AeWord[]): AeDirection {
     visuals: arr(raw.visuals).slice(0, 24).map((v: any) => ({
       word: findPhrase(words, lines, v?.line, v?.phrase), query: cleanQuery(v?.query), alt: cleanQuery(v?.alt), label: text(v?.label, 40),
       display: oneOf(v?.display, [...AE_DISPLAYS, 'auto'] as const, 'auto'), kind: oneOf(v?.kind, ['video', 'photo', 'any'] as const, 'video'),
+      ...(typeof v?.named === 'boolean' ? { named: v.named } : {}),
     })).filter((v: any) => v.word != null && v.query) as AeVisualCue[],
     corrections: sanitizeCorrections(raw.corrections, words),
     niche: oneOf(text(raw.niche, 20).toLowerCase(), AE_STYLE_IDS, 'auto'),
@@ -1217,7 +1244,7 @@ export function isAllowedMediaUrl(u: string) {
 const httpsOrEmpty = (v: unknown) => { const u = text(v, 600); return /^https:\/\/[^\s]+$/i.test(u) ? u : ''; };
 export function sanitizeMedia(raw: any): AeMedia | null {
   if (!raw || typeof raw !== 'object') return null;
-  const provider = oneOf(raw.provider, ['pexels', 'pixabay', 'openverse', 'library'] as const, 'pexels');
+  const provider = oneOf(raw.provider, ['wikimedia', 'pexels', 'pixabay', 'openverse', 'library'] as const, 'pexels');
   const src = text(raw.src, 600);
   if (provider === 'library') { if (!/^asset:[A-Za-z0-9_-]{4,80}$/.test(src)) return null; }
   else if (!isAllowedMediaUrl(src)) return null;
@@ -1239,6 +1266,7 @@ function sanitizeCue(raw: any, idx: (v: unknown) => number | null): AeVisualCue 
   if (raw?.media === null) cue.media = null; else if (raw?.media !== undefined) cue.media = sanitizeMedia(raw.media);
   if (raw?.off) cue.off = true;
   if (raw?.user) cue.user = true;
+  if (typeof raw?.named === 'boolean') cue.named = raw.named;
   return cue;
 }
 export function sanitizeSettings(raw: any): AeSettings {

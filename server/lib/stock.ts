@@ -1,9 +1,12 @@
 // Real-footage search for Auto-Edit cutaways.
 //
-// Only libraries whose licences allow commercial use and editing are searched:
-//  - Pexels (videos + photos, Pexels License: free, modification allowed, no attribution required)   PEXELS_API_KEY
-//  - Pixabay (videos + photos, Pixabay Content License: same freedoms)                                  PIXABAY_API_KEY
-//  - Openverse (photos only, keyless fallback): CC0, public domain and CC BY (credit required, listed for the creator)
+// Only sources whose licences allow reuse in a commercial, edited video are searched:
+//  - Wikimedia Commons (no key): real photos and clips of named people, teams, places, objects and events,
+//    under CC0 / public domain / CC BY / CC BY-SA. Credit is required for BY and BY-SA: it is shown on screen
+//    and added to the post caption.
+//  - Openverse (no key): Creative Commons photos from Flickr and Wikimedia (CC0, PD, CC BY, CC BY-SA).
+//  - Pexels / Pixabay (optional keys): generic stock video and photos (no credit required).
+// Match footage and news photos from broadcasters, leagues or agencies are never fetched: they are not licensed for reuse.
 // Results are cached for 24 hours (Pixabay asks for this, and it keeps us far below Pexels' hourly limit).
 
 import { cleanQuery, isAllowedMediaUrl, type AeDirection, type AeMedia, type AeVisualCue } from './auto-edit.js';
@@ -14,7 +17,8 @@ export interface StockResult { items: AeMedia[]; providers: string[]; note: stri
 export type StockCache = { get: (key: string) => Promise<AeMedia[] | null>; set: (key: string, items: AeMedia[]) => Promise<void> };
 
 const env = (k: string) => (process.env[k] || '').trim();
-export const stockProviders = () => ({ pexels: !!env('PEXELS_API_KEY'), pixabay: !!env('PIXABAY_API_KEY'), openverse: env('OPENVERSE_DISABLED') !== 'true' });
+export const stockProviders = () => ({ pexels: !!env('PEXELS_API_KEY'), pixabay: !!env('PIXABAY_API_KEY'), openverse: env('OPENVERSE_DISABLED') !== 'true', wikimedia: env('WIKIMEDIA_DISABLED') !== 'true' });
+const UA = 'OmniPulse-AutoEdit/1.0 (https://omnipulseai.us.ci; support@omnipulseai.us.ci)';
 
 const memory = new Map<string, { at: number; items: AeMedia[] }>();
 const DAY = 24 * 3600_000;
@@ -32,7 +36,7 @@ async function cached(key: string, cache: StockCache | undefined, load: () => Pr
 }
 
 async function getJson(url: string, headers: Record<string, string> = {}, timeoutMs = 7000): Promise<any> {
-  const r = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': 'OmniPulse-AutoEdit/1.0', ...headers }, signal: AbortSignal.timeout(timeoutMs) });
+  const r = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': UA, ...headers }, signal: AbortSignal.timeout(timeoutMs) });
   if (!r.ok) { const e: any = new Error(`STOCK_HTTP_${r.status}`); e.status = r.status; throw e; }
   return r.json();
 }
@@ -107,22 +111,62 @@ async function pixabayPhotos(q: string, o: Orientation, perPage: number, page: n
 // ---------------------------------------------------------------- Openverse (no key needed)
 async function openversePhotos(q: string, o: Orientation, perPage: number, page: number): Promise<AeMedia[]> {
   const aspect = o === 'portrait' ? 'tall' : o === 'landscape' ? 'wide' : 'square';
-  const d = await getJson(`https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&license=cc0,pdm,by&source=flickr,wikimedia&aspect_ratio=${aspect}&page_size=${Math.min(20, perPage)}&page=${page}&mature=false`);
+  const d = await getJson(`https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&license=cc0,pdm,by,by-sa&source=flickr,wikimedia&aspect_ratio=${aspect}&page_size=${Math.min(20, perPage)}&page=${page}&mature=false`);
   return (Array.isArray(d?.results) ? d.results : []).map((r: any): AeMedia | null => {
     const src = String(r.url || '');
     if (!isAllowedMediaUrl(src) || !/\.(jpe?g|png|webp)(\?|$)/i.test(src)) return null;
     const lic = String(r.license || '').toLowerCase();
-    const label = lic === 'cc0' ? 'CC0 (public domain)' : lic === 'pdm' ? 'Public domain' : `CC BY ${r.license_version || ''}`.trim();
+    const label = lic === 'cc0' ? 'CC0 (public domain)' : lic === 'pdm' ? 'Public domain' : `${lic === 'by-sa' ? 'CC BY-SA' : 'CC BY'} ${r.license_version || ''}`.trim();
     return {
       provider: 'openverse', id: `openverse-${r.id}`, kind: 'photo', src, thumb: String(r.thumbnail || src), preview: String(r.thumbnail || src),
       w: Number(r.width) || 0, h: Number(r.height) || 0, duration: 0, credit: String(r.creator || 'Unknown').slice(0, 80), creditUrl: String(r.creator_url || ''),
-      pageUrl: String(r.foreign_landing_url || ''), license: label, attribution: lic === 'by',
+      pageUrl: String(r.foreign_landing_url || ''), license: label, attribution: lic === 'by' || lic === 'by-sa',
     };
   }).filter(Boolean) as AeMedia[];
 }
 
+// ---------------------------------------------------------------- Wikimedia Commons (no key needed)
+const stripHtml = (v: unknown) => String(v || '').replace(/<[^>]*>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ').replace(/\s+/g, ' ').trim();
+/** Logos, crests, flags, maps and diagrams are not footage (and logos are trademarks). */
+const NOT_FOOTAGE = /logo|crest|badge|emblem|coat of arms|flag of|map of|locator|signature|icon|diagram|chart|graph|svg|kit\b|uniform template|autograph/i;
+async function commonsSearch(q: string, kind: StockKind, perPage: number, page: number): Promise<AeMedia[]> {
+  const filter = kind === 'photo' ? 'filetype:bitmap' : 'filetype:video';
+  const params = new URLSearchParams({
+    action: 'query', format: 'json', formatversion: '2', generator: 'search', gsrnamespace: '6', gsrsearch: `${q} ${filter}`,
+    gsrlimit: String(Math.min(30, perPage * 2)), gsroffset: String((page - 1) * perPage * 2), prop: 'imageinfo',
+    iiprop: 'url|size|mime|extmetadata', iiurlwidth: kind === 'photo' ? '1280' : '640',
+    iiextmetadatafilter: 'LicenseShortName|Artist|Credit|AttributionRequired', origin: '*',
+  });
+  const d = await getJson(`https://commons.wikimedia.org/w/api.php?${params}`, {}, 8000);
+  const pages: any[] = Array.isArray(d?.query?.pages) ? [...d.query.pages].sort((a, b) => (a.index || 0) - (b.index || 0)) : [];
+  const out: AeMedia[] = [];
+  for (const p of pages) {
+    const ii = p?.imageinfo?.[0];
+    const title = String(p?.title || '');
+    if (!ii || NOT_FOOTAGE.test(title)) continue;
+    const mime = String(ii.mime || '');
+    if (kind === 'photo' && !/^image\/(jpeg|png|webp)$/.test(mime)) continue;
+    if (kind === 'video' && !/^video\/webm$/.test(mime)) continue; // WebM plays in browsers and in the renderer
+    if (kind === 'video' && Number(ii.size) > 300 * 1024 ** 2) continue;
+    if (kind === 'photo' && (Number(ii.width) < 640 || Number(ii.height) < 480)) continue;
+    const lic = stripHtml(ii.extmetadata?.LicenseShortName?.value);
+    const pd = /public domain|^pd\b|^pd-|cc0|no restrictions/i.test(lic);
+    if (!pd && !/^cc[ -]by(-sa)?([ -]\d|$)/i.test(lic)) continue; // GFDL-only and unclear licences are skipped
+    const src = kind === 'photo' ? String(ii.thumburl || ii.url || '') : String(ii.url || '');
+    if (!isAllowedMediaUrl(src)) continue;
+    const artist = stripHtml(ii.extmetadata?.Artist?.value) || stripHtml(ii.extmetadata?.Credit?.value) || 'Wikimedia Commons contributor';
+    out.push({
+      provider: 'wikimedia', id: `wikimedia-${p.pageid}`, kind, src, thumb: String(ii.thumburl || ''), preview: kind === 'photo' ? String(ii.thumburl || src) : src,
+      w: Number(kind === 'photo' ? ii.thumbwidth || ii.width : ii.width) || 0, h: Number(kind === 'photo' ? ii.thumbheight || ii.height : ii.height) || 0,
+      duration: Number(ii.duration) || 0, credit: artist.slice(0, 80), creditUrl: '', pageUrl: String(ii.descriptionurl || ''), license: lic.slice(0, 40) || 'Public domain', attribution: !pd,
+    });
+    if (out.length >= perPage) break;
+  }
+  return out;
+}
+
 /** Searches every configured library for one query. Provider failures (quota, outage) only remove that provider's results. */
-export async function searchStock(q: string, opts: { kind: StockKind; orientation: Orientation; wantShort?: number; perPage?: number; page?: number; cache?: StockCache }): Promise<StockResult> {
+export async function searchStock(q: string, opts: { kind: StockKind; orientation: Orientation; wantShort?: number; perPage?: number; page?: number; cache?: StockCache; sources?: ('wikimedia' | 'openverse' | 'pexels' | 'pixabay')[] }): Promise<StockResult> {
   const query = cleanQuery(q);
   const have = stockProviders();
   const perPage = Math.min(30, Math.max(4, opts.perPage || 12));
@@ -131,17 +175,20 @@ export async function searchStock(q: string, opts: { kind: StockKind; orientatio
   if (!query) return { items: [], providers: [], note: 'Type what you want to see.' };
   const jobs: { name: string; run: () => Promise<AeMedia[]> }[] = [];
   const key = (p: string) => `${p}:${opts.kind}:${opts.orientation}:${want >= 1000 ? 'hd' : 'sd'}:${page}:${perPage}:${query.toLowerCase()}`;
+  // Real archives first (they hold the actual people, places and events), then generic stock when a key is set.
+  const only = opts.sources;
+  const use = (name: 'wikimedia' | 'openverse' | 'pexels' | 'pixabay') => have[name] && (!only || only.includes(name));
   if (opts.kind === 'video') {
-    if (have.pexels) jobs.push({ name: 'Pexels', run: () => cached(key('pexels'), opts.cache, () => pexelsVideos(query, opts.orientation, want, perPage, page)) });
-    if (have.pixabay) jobs.push({ name: 'Pixabay', run: () => cached(key('pixabay'), opts.cache, () => pixabayVideos(query, want, perPage, page)) });
+    if (use('wikimedia')) jobs.push({ name: 'Wikimedia Commons', run: () => cached(key('wikimedia'), opts.cache, () => commonsSearch(query, 'video', perPage, page)) });
+    if (use('pexels')) jobs.push({ name: 'Pexels', run: () => cached(key('pexels'), opts.cache, () => pexelsVideos(query, opts.orientation, want, perPage, page)) });
+    if (use('pixabay')) jobs.push({ name: 'Pixabay', run: () => cached(key('pixabay'), opts.cache, () => pixabayVideos(query, want, perPage, page)) });
   } else {
-    if (have.pexels) jobs.push({ name: 'Pexels', run: () => cached(key('pexels'), opts.cache, () => pexelsPhotos(query, opts.orientation, perPage, page)) });
-    if (have.pixabay) jobs.push({ name: 'Pixabay', run: () => cached(key('pixabay'), opts.cache, () => pixabayPhotos(query, opts.orientation, perPage, page)) });
-    if (have.openverse) jobs.push({ name: 'Openverse', run: () => cached(key('openverse'), opts.cache, () => openversePhotos(query, opts.orientation, perPage, page)) });
+    if (use('wikimedia')) jobs.push({ name: 'Wikimedia Commons', run: () => cached(key('wikimedia'), opts.cache, () => commonsSearch(query, 'photo', perPage, page)) });
+    if (use('openverse')) jobs.push({ name: 'Openverse', run: () => cached(key('openverse'), opts.cache, () => openversePhotos(query, opts.orientation, perPage, page)) });
+    if (use('pexels')) jobs.push({ name: 'Pexels', run: () => cached(key('pexels'), opts.cache, () => pexelsPhotos(query, opts.orientation, perPage, page)) });
+    if (use('pixabay')) jobs.push({ name: 'Pixabay', run: () => cached(key('pixabay'), opts.cache, () => pixabayPhotos(query, opts.orientation, perPage, page)) });
   }
-  if (!jobs.length) {
-    return { items: [], providers: [], note: opts.kind === 'video' ? 'Real video footage needs a free Pexels or Pixabay API key on the server (PEXELS_API_KEY or PIXABAY_API_KEY). Photos still work.' : 'No photo library is available right now.' };
-  }
+  if (!jobs.length) return { items: [], providers: [], note: 'No footage library is available right now.' };
   const settled = await Promise.allSettled(jobs.map((j) => j.run()));
   const lists = settled.map((r, i) => {
     if (r.status === 'rejected') console.warn('stock search failed', jobs[i].name, (r.reason as any)?.status || (r.reason as any)?.message);
@@ -154,15 +201,15 @@ export async function searchStock(q: string, opts: { kind: StockKind; orientatio
   const failed = settled.filter((r) => r.status === 'rejected').length;
   return {
     items, providers: jobs.map((j) => j.name),
-    note: !items.length ? (failed === jobs.length ? 'The footage libraries are busy right now. Try again in a minute.' : 'Nothing found. Try simpler words, like “city street at night”.')
-      : opts.kind === 'video' && !have.pexels && !have.pixabay ? 'Add PEXELS_API_KEY for real video footage.' : '',
+    note: !items.length ? (failed === jobs.length ? 'The footage libraries are busy right now. Try again in a minute.'
+      : opts.kind === 'video' ? 'No free-to-use clips of this. Try Photos (real photos are far more common), or upload your own clip.' : 'Nothing found. Try the full name, or simpler words.') : '',
   };
 }
 
 /** Picks the best result for a cutaway: right shape, long enough, not already used elsewhere in the same video. */
 export function chooseMedia(items: AeMedia[], used: Set<string>, minSeconds: number): AeMedia | null {
   const fresh = items.filter((m) => !used.has(m.id));
-  return fresh.find((m) => m.kind === 'photo' || m.duration >= minSeconds) || fresh[0] || null;
+  return fresh.find((m) => m.kind === 'photo' || m.duration === 0 || m.duration >= minSeconds) || fresh[0] || null;
 }
 
 /**
@@ -175,17 +222,28 @@ export async function fillVisualMedia(direction: AeDirection, opts: { orientatio
   const used = new Set(direction.visuals.map((c) => c.media?.id).filter(Boolean) as string[]);
   const deadline = Date.now() + (opts.budgetMs ?? 14_000);
   const have = stockProviders();
-  const videoOk = have.pexels || have.pixabay;
+  const stockOk = have.pexels || have.pixabay;
   const findFor = async (cue: AeVisualCue): Promise<AeMedia | null> => {
-    const order: [string, StockKind][] = [];
-    const wantPhoto = cue.kind === 'photo' || !videoOk;
-    for (const q of [cue.query, cue.alt].filter(Boolean)) {
-      if (!wantPhoto) order.push([q, 'video']);
-      order.push([q, 'photo']);
+    // Named subjects (a real person, team, place, event): real archive photos and clips first.
+    // Generic scenes: stock video when a key is set, then real archive footage.
+    const named = cue.named ?? /\s\p{Lu}|^\p{Lu}\p{Ll}+\s\p{Lu}/u.test(cue.query);
+    type Step = [string, StockKind, ('wikimedia' | 'openverse' | 'pexels' | 'pixabay')[]];
+    const order: Step[] = [];
+    const q = cue.query, alt = cue.alt;
+    if (named) {
+      if (cue.kind !== 'photo') order.push([q, 'video', ['wikimedia']]);
+      order.push([q, 'photo', ['wikimedia', 'openverse']]);
+      if (alt && stockOk && cue.kind !== 'photo') order.push([alt, 'video', ['pexels', 'pixabay']]);
+      if (alt) order.push([alt, 'photo', ['wikimedia', 'openverse', 'pexels', 'pixabay']]);
+    } else {
+      for (const x of [q, alt].filter(Boolean)) {
+        if (stockOk && cue.kind !== 'photo') order.push([x, 'video', ['pexels', 'pixabay']]);
+        order.push([x, 'photo', ['wikimedia', 'openverse', 'pexels', 'pixabay']]);
+      }
     }
-    for (const [q, kind] of order) {
+    for (const [query, kind, sources] of order) {
       if (Date.now() > deadline) return null;
-      const r = await searchStock(q, { kind, orientation: opts.orientation, wantShort: opts.wantShort, perPage: 8, cache: opts.cache }).catch(() => null);
+      const r = await searchStock(query, { kind, orientation: opts.orientation, wantShort: opts.wantShort, perPage: 8, cache: opts.cache, sources }).catch(() => null);
       const pick = r ? chooseMedia(r.items, used, 3) : null;
       if (pick) { used.add(pick.id); return pick; }
     }
