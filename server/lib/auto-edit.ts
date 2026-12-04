@@ -592,13 +592,13 @@ export function planAutoEdit(input: { jobId: string; assetId: string; analysis: 
 /** Render work per part is kept small enough to finish inside one serverless call, scaled by how heavy the source is to decode. */
 export function partSecondsFor(probe: AeProbe, out?: { width: number; height: number }, withVisuals = false): number {
   const sourceRate = probe.width * probe.height * Math.max(1, Math.min(120, probe.fps || 30));
-  const outputRate = out ? out.width * out.height * AE_FPS * 1.15 : 0;
+  const outputRate = out ? out.width * out.height * AE_FPS * 1.4 : 0;
   const pixelRate = Math.max(1, sourceRate, outputRate);
   const base = 1080 * 1920 * 30;
   const heavyCodec = /hevc|h265|vp9|av1|prores/i.test(probe.videoCodec || '') ? 0.75 : 1;
   const hdr = probe.hdr ? 0.7 : 1;
-  const visuals = withVisuals ? 0.8 : 1;
-  return r3(clamp(9 * (base / pixelRate) * heavyCodec * hdr * visuals, 2.5, withVisuals ? 10 : 12));
+  const visuals = withVisuals ? 0.6 : 1;
+  return r3(clamp(8 * (base / pixelRate) * heavyCodec * hdr * visuals, 2.5, withVisuals ? 7 : 10));
 }
 
 export function planParts(plan: Pick<AePlan, 'segments' | 'frames'>, targetSeconds: number): AePart[] {
@@ -726,6 +726,8 @@ function captionLines(words: AeCaptionWord[], vertical: boolean) {
 }
 
 const ev2 = (v: number) => Math.max(2, Math.round(v / 2) * 2);
+/** Wikimedia asks every client to identify itself; anonymous downloads get refused. */
+export const AE_MEDIA_UA = 'OmniPulse-AutoEdit/1.0 (https://omnipulseai.us.ci; support@omnipulseai.us.ci)';
 /** Where a cutaway sits in the frame, plus (for split screen) which part of the speaker shot moves into the other half. */
 export function visualBox(display: AeDisplay, W: number, H: number) {
   const vertical = H > W * 1.1;
@@ -735,8 +737,12 @@ export function visualBox(display: AeDisplay, W: number, H: number) {
       : { x: 0, y: 0, w: ev2(W / 2), h: H, frame: false, speaker: { x: ev2(W / 4), y: 0, w: W - ev2(W / 2), h: H, toX: ev2(W / 2), toY: 0 } };
   }
   if (display === 'card') {
-    const w = ev2(vertical ? W * 0.84 : W * 0.46), h = ev2(w * (vertical ? 0.75 : 0.66));
-    return { x: vertical ? ev2((W - w) / 2) : ev2(W * 0.06), y: ev2(H * (vertical ? 0.11 : 0.12)), w, h, frame: true, speaker: null };
+    // Vertical: the face is in the upper middle, so the speaker moves to the lower half and the card takes the top.
+    const w = ev2(vertical ? W * 0.84 : W * 0.46), h = ev2(vertical ? Math.min(w * 0.75, H * 0.4) : w * 0.66);
+    return {
+      x: vertical ? ev2((W - w) / 2) : ev2(W * 0.06), y: ev2(H * (vertical ? 0.06 : 0.12)), w, h, frame: true,
+      speaker: vertical ? { x: 0, y: ev2(H * 0.16), w: W, h: H - ev2(H / 2), toX: 0, toY: ev2(H / 2) } : null,
+    };
   }
   if (display === 'pip') {
     const w = ev2(vertical ? W * 0.42 : W * 0.3), h = ev2(vertical ? w * 1.3 : w * 0.5625);
@@ -803,6 +809,9 @@ export function buildAss(plan: AePlan, part: AePart): string {
   if (plan.captions.length && style !== 'off') {
     const hiColor = assColor(accent);
     const lines = captionLines(plan.captions, vertical);
+    // While the speaker sits in the lower half (split / card), captions go on the seam so they never cover the face.
+    const shifted = vertical ? (plan.visuals || []).filter((v) => v.display === 'split' || v.display === 'card') : [];
+    const seam = (t: number) => (shifted.some((v) => t >= v.s - 0.05 && t < v.e) ? `{\\an5\\pos(${Math.round(W / 2)},${Math.round(H * 0.5)})}` : '');
     lines.forEach((line, li) => {
       const next = lines[li + 1];
       const lineEnd = Math.min(next ? Math.max(line[line.length - 1].e, Math.min(next[0].s, line[line.length - 1].e + 0.35)) : line[line.length - 1].e + 0.3, next ? next[0].s : Infinity);
@@ -814,12 +823,12 @@ export function buildAss(plan: AePlan, part: AePart): string {
         if (w.hl) return `{\\1c${assColor('#7CFFB2')}}${word}{\\1c&HFFFFFF&}`;
         return word;
       }).join(' ');
-      if (style === 'clean') { add(3, line[0].s, lineEnd, 'Cap', render(-1)); return; }
+      if (style === 'clean') { add(3, line[0].s, lineEnd, 'Cap', seam(line[0].s) + render(-1)); return; }
       line.forEach((w, k) => {
         const s = k === 0 ? line[0].s : w.s;
         const e = k === line.length - 1 ? lineEnd : line[k + 1].s;
         const pop = k === 0 && line[0].s >= from - 1e-6 ? '{\\fscx82\\fscy82\\t(0,110,\\fscx100\\fscy100)}' : '';
-        add(3, s, e, 'Cap', pop + render(k));
+        add(3, s, e, 'Cap', seam(s) + pop + render(k));
       });
     });
   }
@@ -849,7 +858,8 @@ export function buildAss(plan: AePlan, part: AePart): string {
     const b = visualBox(v.display, W, H);
     const fresh = v.s >= from - 1e-6;
     let x = Math.round(W / 2), y = Math.round(H * 0.16);
-    if (v.display === 'split') { if (vertical) y = b.h; else { x = Math.round(b.w / 2); y = Math.round(H * 0.86); } }
+    if (v.display === 'split') { if (vertical) y = Math.round(H * 0.07); else { x = Math.round(b.w / 2); y = Math.round(H * 0.86); } }
+    else if (v.display === 'card' && vertical) { x = Math.round(b.x + b.w / 2); y = Math.round(b.y + b.h - H * 0.01); }
     else if (v.display === 'card' || v.display === 'pip') { x = Math.round(b.x + b.w / 2); y = Math.round(b.y + b.h + H * 0.035); }
     add(5, v.s, v.e, 'Label', `{\\an5\\pos(${x},${y})${fresh ? '\\fad(140,160)\\fscx70\\fscy70\\t(0,170,\\fscx104\\fscy104)\\t(170,260,\\fscx100\\fscy100)' : '\\fad(0,160)'}}${t}`);
   }
@@ -991,8 +1001,9 @@ export function buildPartCommand(plan: AePlan, partIndex: number, source: string
     const full = v.e - v.s;
     const url = (opts.media || ((m: AeMedia) => m.src))(v.media);
     const input = clusters.length + j;
-    if (v.media.kind === 'photo') args.push('-loop', '1', '-framerate', String(AE_FPS), '-t', n3(d + 0.3), '-i', url);
-    else args.push('-ss', n3(v.start + skip), '-t', n3(d + 0.5), '-i', url);
+    const ua = /^https?:/i.test(url) ? ['-user_agent', AE_MEDIA_UA] : [];
+    if (v.media.kind === 'photo') args.push(...ua, '-loop', '1', '-framerate', String(AE_FPS), '-t', n3(d + 0.3), '-i', url);
+    else args.push(...ua, '-ss', n3(v.start + skip), '-t', n3(d + 0.5), '-i', url);
     const box = visualBox(v.display, W, H);
     const bw = box.frame ? ev2(box.w - Math.max(4, W * 0.024)) : box.w;
     const bh = box.frame ? ev2(box.h - Math.max(4, W * 0.024)) : box.h;
@@ -1128,19 +1139,19 @@ Return ONLY JSON with this shape:
 {"message":"the single core message the video passes, one sentence","summary":"2 sentences","audience":"who this is for","tone":"one of: educational, story, motivational, comedy, review, tutorial, vlog, promo, news, opinion",
 "hookTitle":"on-screen hook for the first 3 seconds, max 6 words, curiosity-driven, no emojis, no hashtags",
 "titleOptions":["3 platform titles, max 70 chars each"],
-"keyPoints":[{"line":5,"phrase":"exact words","label":"punchy on-screen callout, 2-4 words, e.g. 'Step 1: Hydrate' or '3x faster'"}],
+"keyPoints":[{"line":5,"phrase":"exact words","label":"on-screen fact, 2-5 words, e.g. 'Step 1: Hydrate', '3x faster', '8 Ballon d'Ors'"}],
 "emphasis":[{"line":3,"phrase":"one or two exact words worth punching in on"}],
 "suspense":{"startLine":8,"startPhrase":"exact words where tension starts","revealLine":10,"revealPhrase":"exact words of the payoff","teaser":"max 3 words like WAIT FOR IT"} or null,
 "retakes":[{"fromLine":4,"fromPhrase":"exact words","toLine":4,"toPhrase":"exact words","reason":"why this is a flubbed take that is repeated better later"}],
 "cta":"short closing call to action, max 5 words, or empty",
 "niche":"one of: sports, business, story, education, lifestyle, podcast, motivation, comedy",
-"visuals":[{"line":6,"phrase":"exact words where the cutaway starts","query":"2-6 English words: the real subject, by name when there is one","named":true,"alt":"generic real-life scene, no names","kind":"photo or video","display":"full, split, card, pip or flash","label":"optional 2-4 word title, or empty"}],
+"visuals":[{"line":6,"phrase":"exact words where the cutaway starts","query":"2-6 English words: the real subject, by name when there is one","named":true,"alt":"generic real-life scene, no names","kind":"photo or video","display":"full, split, card, pip or flash","label":"optional title with a concrete fact (number, name, place, year), or empty"}],
 "corrections":[{"from":"misheard word exactly as in the transcript","to":"the correct word"}],
 "publish":{"caption":"post caption, 1-3 sentences","hashtags":["5-8 tags without #"],"description":"YouTube-style description, 2-4 sentences","thumbnailText":"max 4 words","blogTitle":"title for a blog post based on this video","blogOutline":["4-6 section headings"]},
 "critique":{"hook":1-10,"clarity":1-10,"pacing":1-10,"notes":["2-4 specific, actionable notes for the creator's next take"]}}
-Visuals: about ${visualCount} cutaways of REAL photos or clips that show exactly what is being said: the person, team, place, object or event named, or a concrete thing, action or feeling. Never in the first 3 seconds. They are searched in Wikimedia Commons (real, freely licensed photos and clips of public figures, stadiums, cities, trophies, events) and stock libraries. When the line is about a specific real subject, "query" names it exactly and "named" is true, e.g. "Lionel Messi", "Lionel Messi World Cup trophy", "Camp Nou stadium", "FIFA World Cup Trophy", "Lagos Third Mainland Bridge". Otherwise "query" describes what a camera would see and "named" is false, e.g. "crowd cheering stadium night", "hands counting cash". "alt" is always a generic scene with no names, e.g. "soccer player free kick". Never ask for logos or crests. Use "photo" for people and named subjects (real photos are far more common than clips), "video" for actions and scenes. display: "full" covers the screen (default), "split" shows it while the speaker stays visible (good for explaining), "card" a framed photo pop, "pip" a small window (reactions), "flash" a half-second hit on a punchline.
+Visuals: about ${visualCount} cutaways of REAL photos or clips that show exactly what is being said: the person, team, place, object or event named, or a concrete thing, action or feeling. Never in the first 3 seconds. They are searched in Wikimedia Commons (real, freely licensed photos and clips of public figures, stadiums, cities, trophies, events) and stock libraries. When the line is about a specific real subject, "query" names it exactly and "named" is true, e.g. "Lionel Messi", "Lionel Messi World Cup trophy", "Camp Nou stadium", "FIFA World Cup Trophy", "Lagos Third Mainland Bridge". Otherwise "query" describes what a camera would see and "named" is false, e.g. "crowd cheering stadium night", "hands counting cash". "alt" is always a generic scene with no names, e.g. "soccer player free kick". Never ask for logos or crests. A visual "label" must state a fact a viewer learns (e.g. "8 Ballon d'Ors", "World Cup 2022", "672 club goals"); leave it empty rather than writing praise like "Mesmerizing play" or "Free-kick wow". Use "photo" for people and named subjects (real photos are far more common than clips), "video" for actions and scenes. display: "full" covers the screen (default), "split" shows it while the speaker stays visible (good for explaining), "card" a framed photo pop, "pip" a small window (reactions), "flash" a half-second hit on a punchline.
 Corrections: only words the speech-to-text clearly misheard (names, places, brands, jargon), when the context makes the right word certain, e.g. {"from":"Mercy","to":"Messi"} in a video about football. Single words only. Otherwise an empty list.
-Rules: keyPoints max 5 and only for genuinely distinct points; a callout label must say the point itself in the fewest words (lead with the number or verb, no filler like "the importance of", never a copied sentence, never repeat the spoken caption); emphasis max 10 (numbers, strong claims, punchlines); suspense only if the video truly builds to a payoff (start 2-6 seconds before the reveal), otherwise null; retakes only when a sentence is clearly restarted or repeated because of a mistake, and only remove the worse earlier attempt; never remove more than a few lines in total.
+Rules: keyPoints max 5 and only for genuinely distinct points; a callout label must say the point itself as a fact in the fewest words (lead with the number, name or verb; no praise words like "amazing", "wow", "brilliance", "mesmerizing"; no filler like "the importance of"; never a copied sentence); skip a point rather than write a vague label; emphasis max 10 (numbers, strong claims, punchlines); suspense only if the video truly builds to a payoff (start 2-6 seconds before the reveal), otherwise null; retakes only when a sentence is clearly restarted or repeated because of a mistake, and only remove the worse earlier attempt; never remove more than a few lines in total.
 
 Transcript:
 ${body}`;
@@ -1247,7 +1258,8 @@ export function sanitizeMedia(raw: any): AeMedia | null {
   const provider = oneOf(raw.provider, ['wikimedia', 'pexels', 'pixabay', 'openverse', 'library'] as const, 'pexels');
   const src = text(raw.src, 600);
   if (provider === 'library') { if (!/^asset:[A-Za-z0-9_-]{4,80}$/.test(src)) return null; }
-  else if (!isAllowedMediaUrl(src)) return null;
+  // pin: = a copy made at render start in this job's own storage folder (resolved and ownership-checked by the server).
+  else if (!isAllowedMediaUrl(src) && !/^pin:autoedit\/[A-Za-z0-9_-]+\/[a-f0-9]{24}\/media-[a-z0-9-]{6,80}\.(jpg|png|webp|webm|mp4)$/.test(src)) return null;
   return {
     provider, id: text(raw.id, 80), kind: raw.kind === 'photo' ? 'photo' : 'video', src,
     thumb: httpsOrEmpty(raw.thumb), preview: httpsOrEmpty(raw.preview),

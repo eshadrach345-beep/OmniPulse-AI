@@ -115,6 +115,8 @@ async function openversePhotos(q: string, o: Orientation, perPage: number, page:
   return (Array.isArray(d?.results) ? d.results : []).map((r: any): AeMedia | null => {
     const src = String(r.url || '');
     if (!isAllowedMediaUrl(src) || !/\.(jpe?g|png|webp)(\?|$)/i.test(src)) return null;
+    const about = [r.title, ...(Array.isArray(r.tags) ? r.tags.map((t: any) => t?.name) : [])].filter(Boolean).join(' ');
+    if (NOT_FOOTAGE.test(String(r.title || '')) || !relevant(q, about)) return null;
     const lic = String(r.license || '').toLowerCase();
     const label = lic === 'cc0' ? 'CC0 (public domain)' : lic === 'pdm' ? 'Public domain' : `${lic === 'by-sa' ? 'CC BY-SA' : 'CC BY'} ${r.license_version || ''}`.trim();
     return {
@@ -125,17 +127,35 @@ async function openversePhotos(q: string, o: Orientation, perPage: number, page:
   }).filter(Boolean) as AeMedia[];
 }
 
+// ---------------------------------------------------------------- relevance
+// Archive search engines match any word anywhere in a long description, which is how a "Messi mesmerizing play"
+// search can return a festival fan or a police dog. A result is kept only when its title, description or
+// categories actually contain the subject: every name in the query, and most of the other words.
+const STOP = new Set(['the', 'and', 'with', 'for', 'from', 'into', 'onto', 'over', 'his', 'her', 'their', 'its', 'this', 'that', 'a', 'an', 'of', 'in', 'on', 'at', 'to', 'by', 'up', 'out', 'very', 'most', 'best', 'great', 'amazing', 'moment', 'scene', 'shot', 'photo', 'video', 'clip', 'footage', 'image', 'picture']);
+const fold = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+export function relevance(query: string, haystack: string): number {
+  const words = query.split(/\s+/).filter(Boolean);
+  const hay = ` ${fold(haystack).replace(/[^a-z0-9]+/g, ' ')} `;
+  const names = words.filter((w) => /^\p{Lu}/u.test(w) && w.length > 1).map(fold);
+  const rest = words.filter((w) => !/^\p{Lu}/u.test(w)).map(fold).filter((w) => w.length > 2 && !STOP.has(w));
+  const has = (w: string) => hay.includes(` ${w} `) || hay.includes(` ${w.replace(/s$/, '')} `) || hay.includes(` ${w}s `);
+  if (names.some((n) => !has(n.replace(/[^a-z0-9]/g, '')))) return 0;
+  if (!rest.length) return names.length ? 1 : 0;
+  return rest.filter(has).length / rest.length;
+}
+const relevant = (query: string, hay: string) => relevance(query, hay) >= 0.5;
+
 // ---------------------------------------------------------------- Wikimedia Commons (no key needed)
 const stripHtml = (v: unknown) => String(v || '').replace(/<[^>]*>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ').replace(/\s+/g, ' ').trim();
 /** Logos, crests, flags, maps and diagrams are not footage (and logos are trademarks). */
-const NOT_FOOTAGE = /logo|crest|badge|emblem|coat of arms|flag of|map of|locator|signature|icon|diagram|chart|graph|svg|kit\b|uniform template|autograph/i;
+const NOT_FOOTAGE = /logo|crest|badge|emblem|coat of arms|flag of|map of|locator|signature|icon|diagram|chart|graph|svg|kit\b|uniform template|autograph|screenshot|screen shot|youtube|tweet|comment section|user interface|\bui\b|stamp|coin|banknote|poster|cover art|album/i;
 async function commonsSearch(q: string, kind: StockKind, perPage: number, page: number): Promise<AeMedia[]> {
   const filter = kind === 'photo' ? 'filetype:bitmap' : 'filetype:video';
   const params = new URLSearchParams({
     action: 'query', format: 'json', formatversion: '2', generator: 'search', gsrnamespace: '6', gsrsearch: `${q} ${filter}`,
     gsrlimit: String(Math.min(30, perPage * 2)), gsroffset: String((page - 1) * perPage * 2), prop: 'imageinfo',
     iiprop: 'url|size|mime|extmetadata', iiurlwidth: kind === 'photo' ? '1280' : '640',
-    iiextmetadatafilter: 'LicenseShortName|Artist|Credit|AttributionRequired', origin: '*',
+    iiextmetadatafilter: 'LicenseShortName|Artist|Credit|AttributionRequired|ImageDescription|ObjectName|Categories', origin: '*',
   });
   const d = await getJson(`https://commons.wikimedia.org/w/api.php?${params}`, {}, 8000);
   const pages: any[] = Array.isArray(d?.query?.pages) ? [...d.query.pages].sort((a, b) => (a.index || 0) - (b.index || 0)) : [];
@@ -147,7 +167,9 @@ async function commonsSearch(q: string, kind: StockKind, perPage: number, page: 
     const mime = String(ii.mime || '');
     if (kind === 'photo' && !/^image\/(jpeg|png|webp)$/.test(mime)) continue;
     if (kind === 'video' && !/^video\/webm$/.test(mime)) continue; // WebM plays in browsers and in the renderer
-    if (kind === 'video' && Number(ii.size) > 300 * 1024 ** 2) continue;
+    if (kind === 'video' && (Number(ii.size) > 300 * 1024 ** 2 || !(Number(ii.width) > 0) || !(Number(ii.duration) >= 2))) continue; // audio-only WebM has no picture
+    const about = [title.replace(/^File:/, '').replace(/\.[a-z0-9]+$/i, ''), stripHtml(ii.extmetadata?.ObjectName?.value), stripHtml(ii.extmetadata?.ImageDescription?.value).slice(0, 600), stripHtml(ii.extmetadata?.Categories?.value)].join(' ');
+    if (!relevant(q, about)) continue;
     if (kind === 'photo' && (Number(ii.width) < 640 || Number(ii.height) < 480)) continue;
     const lic = stripHtml(ii.extmetadata?.LicenseShortName?.value);
     const pd = /public domain|^pd\b|^pd-|cc0|no restrictions/i.test(lic);
@@ -231,8 +253,15 @@ export async function fillVisualMedia(direction: AeDirection, opts: { orientatio
     const order: Step[] = [];
     const q = cue.query, alt = cue.alt;
     if (named) {
+      // The full phrase first ("Lionel Messi World Cup trophy"), then just the name ("Lionel Messi"): a real photo of
+      // the subject beats a generic scene.
+      const names: string[] = Array.from(q.match(/\p{Lu}[\p{L}'.-]*(?:\s+\p{Lu}[\p{L}'.-]*)*/gu) ?? []);
+      const name = names.sort((a, b) => b.length - a.length)[0] || '';
       if (cue.kind !== 'photo') order.push([q, 'video', ['wikimedia']]);
       order.push([q, 'photo', ['wikimedia', 'openverse']]);
+      if (name && name !== q) order.push([name, 'photo', ['wikimedia', 'openverse']]);
+      const person = name.split(/\s+/).slice(0, 2).join(' ');
+      if (person && person !== name && person !== q) order.push([person, 'photo', ['wikimedia', 'openverse']]);
       if (alt && stockOk && cue.kind !== 'photo') order.push([alt, 'video', ['pexels', 'pixabay']]);
       if (alt) order.push([alt, 'photo', ['wikimedia', 'openverse', 'pexels', 'pixabay']]);
     } else {

@@ -326,15 +326,16 @@ const ActiveVisual: React.FC<{ v: AeVisual; plan: AePlan; out: number; playing: 
   }
   if (v.display === 'split') {
     return vertical
-      ? <><div className="absolute inset-x-0 top-0 h-1/2 overflow-hidden">{media}{credit}</div>{label && <div className="absolute inset-x-0 top-1/2 flex -translate-y-1/2 justify-center">{label}</div>}</>
+      ? <><div className="absolute inset-x-0 top-0 h-1/2 overflow-hidden">{media}{credit}</div>{label && <div className="absolute inset-x-0 top-[7%] flex -translate-y-1/2 justify-center">{label}</div>}</>
       : <><div className="absolute inset-y-0 left-0 w-1/2 overflow-hidden">{media}{credit}</div>{label && <div className="absolute bottom-[14%] left-0 flex w-1/2 justify-center">{label}</div>}</>;
   }
   if (v.display === 'card') {
-    const pos = vertical ? { left: '8%', top: '11%', width: '84%', aspectRatio: '4 / 3' } : { left: '6%', top: '12%', width: '46%', aspectRatio: `1 / 0.66` };
+    const pos = vertical ? { left: '8%', top: '6%', width: '84%', height: `${Math.min(84 * 0.75 * plan.width / plan.height, 40)}%` } : { left: '6%', top: '12%', width: '46%', aspectRatio: `1 / 0.66` };
     return (
       <div className="absolute" style={pos}>
+        {vertical && label ? <div className="absolute inset-x-0 bottom-[2%] z-10 flex justify-center">{label}</div> : null}
         <div className={`relative h-full w-full border-[1.2cqw] ${frame}`} style={{ transform: `rotate(${v.cue % 2 ? 2.2 : -2.2}deg)` }}>{media}{credit}</div>
-        {label && <div className="absolute inset-x-0 -bottom-[3.5cqw] flex translate-y-full justify-center">{label}</div>}
+        {!vertical && label && <div className="absolute inset-x-0 -bottom-[3.5cqw] flex translate-y-full justify-center">{label}</div>}
       </div>
     );
   }
@@ -349,10 +350,13 @@ const ActiveVisual: React.FC<{ v: AeVisual; plan: AePlan; out: number; playing: 
 
 /** In split screen the speaker shifts into the other half, exactly like the render. */
 export function speakerShift(plan: AePlan, out: number): string {
-  const v = plan.visuals.find((x) => x.display === 'split' && out >= x.s && out < x.e);
+  const vertical = plan.height > plan.width * 1.1;
+  const v = plan.visuals.find((x) => (x.display === 'split' || (vertical && x.display === 'card')) && out >= x.s && out < x.e);
   if (!v) return '';
-  return plan.height > plan.width * 1.1 ? 'translateY(34%) ' : 'translateX(25%) ';
+  return vertical ? 'translateY(34%) ' : 'translateX(25%) ';
 }
+/** True while the speaker sits in the lower half (captions then move to the seam, like the render). */
+export const speakerLowered = (plan: AePlan, out: number) => plan.height > plan.width * 1.1 && plan.visuals.some((x) => (x.display === 'split' || x.display === 'card') && out >= x.s - 0.05 && out < x.e);
 
 // ==================================================================== credits
 export function creditsFor(plan: AePlan) {

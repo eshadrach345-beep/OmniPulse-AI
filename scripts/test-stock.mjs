@@ -22,7 +22,7 @@ const answers = {
   'api.pexels.com/v1/search': { photos: [{ id: 21, width: 3000, height: 4000, url: 'https://www.pexels.com/photo/21/', photographer: 'Ben', photographer_url: 'https://www.pexels.com/@ben', src: { large2x: 'https://images.pexels.com/photos/21/l2.jpeg', medium: 'https://images.pexels.com/photos/21/m.jpeg', large: 'https://images.pexels.com/photos/21/l.jpeg' } }] },
   'pixabay.com/api/videos': { hits: [{ id: 31, pageURL: 'https://pixabay.com/videos/id-31/', duration: 9, user: 'cara', user_id: 7, videos: { large: { url: 'https://cdn.pixabay.com/video/31_large.mp4', width: 1920, height: 1080, thumbnail: 'https://cdn.pixabay.com/video/31_large.jpg' }, medium: { url: 'https://cdn.pixabay.com/video/31_medium.mp4', width: 1280, height: 720, thumbnail: 'https://cdn.pixabay.com/video/31_medium.jpg' }, tiny: { url: 'https://cdn.pixabay.com/video/31_tiny.mp4', width: 640, height: 360, thumbnail: 'https://cdn.pixabay.com/video/31_tiny.jpg' } } }] },
   'pixabay.com/api/?': { hits: [{ id: 41, pageURL: 'https://pixabay.com/photos/41/', largeImageURL: 'https://pixabay.com/get/41_1280.jpg', webformatURL: 'https://pixabay.com/get/41_640.jpg', imageWidth: 4000, imageHeight: 6000, user: 'dan', user_id: 8 }] },
-  'api.openverse.org': { results: [{ id: 'ov1', url: 'https://live.staticflickr.com/1/ov1.jpg', thumbnail: 'https://api.openverse.org/v1/images/ov1/thumb/', width: 800, height: 1200, creator: 'Eve', license: 'by', license_version: '2.0', foreign_landing_url: 'https://flickr.com/p/ov1' },
+  'api.openverse.org': { results: [{ id: 'ov1', title: 'Lionel Messi at Camp Nou', tags: [{ name: 'football' }], url: 'https://live.staticflickr.com/1/ov1.jpg', thumbnail: 'https://api.openverse.org/v1/images/ov1/thumb/', width: 800, height: 1200, creator: 'Eve', license: 'by', license_version: '2.0', foreign_landing_url: 'https://flickr.com/p/ov1' },
     { id: 'ov2', url: 'https://example.org/ov2.jpg', thumbnail: '', width: 800, height: 1200, creator: 'Mal', license: 'cc0' }] },
 };
 const ii = (o) => ({ thumburl: o.url.replace('/commons/', '/commons/thumb/') + '/1280px.jpg', thumbwidth: 1280, thumbheight: 853, width: 3000, height: 2000, mime: 'image/jpeg', descriptionurl: 'https://commons.wikimedia.org/wiki/File:x', ...o });
@@ -30,11 +30,14 @@ const commonsPhotos = { query: { pages: [
   { pageid: 101, index: 2, title: 'File:Lionel Messi 2018.jpg', imageinfo: [ii({ url: 'https://upload.wikimedia.org/wikipedia/commons/a/ab/Messi2018.jpg', extmetadata: { LicenseShortName: { value: 'CC BY-SA 4.0' }, Artist: { value: '<a href="https://x">Jane Doe</a>' } } })] },
   { pageid: 102, index: 1, title: 'File:FC Barcelona logo.png', imageinfo: [ii({ url: 'https://upload.wikimedia.org/wikipedia/commons/b/bc/logo.png', mime: 'image/png', extmetadata: { LicenseShortName: { value: 'CC BY-SA 3.0' } } })] },
   { pageid: 103, index: 3, title: 'File:Messi gfdl.jpg', imageinfo: [ii({ url: 'https://upload.wikimedia.org/wikipedia/commons/c/cd/gfdl.jpg', extmetadata: { LicenseShortName: { value: 'GFDL' } } })] },
-  { pageid: 104, index: 4, title: 'File:Messi Kremlin 2018.jpg', imageinfo: [ii({ url: 'https://upload.wikimedia.org/wikipedia/commons/d/de/kremlin.jpg', extmetadata: { LicenseShortName: { value: 'CC BY 4.0' }, Artist: { value: 'Kremlin.ru' } } })] },
-  { pageid: 105, index: 5, title: 'File:Old stadium.jpg', imageinfo: [ii({ url: 'https://upload.wikimedia.org/wikipedia/commons/e/ef/stadium.jpg', extmetadata: { LicenseShortName: { value: 'Public domain' } } })] },
+  { pageid: 104, index: 4, title: 'File:Messi Kremlin 2018.jpg', imageinfo: [ii({ url: 'https://upload.wikimedia.org/wikipedia/commons/d/de/kremlin.jpg', extmetadata: { LicenseShortName: { value: 'CC BY 4.0' }, Artist: { value: 'Kremlin.ru' }, Categories: { value: 'Lionel Messi|2018 FIFA World Cup' } } })] },
+  { pageid: 105, index: 5, title: 'File:Lionel Messi public domain portrait.jpg', imageinfo: [ii({ url: 'https://upload.wikimedia.org/wikipedia/commons/e/ef/pd.jpg', extmetadata: { LicenseShortName: { value: 'Public domain' } } })] },
+  { pageid: 106, index: 6, title: 'File:Pink festival fan dance.jpg', imageinfo: [ii({ url: 'https://upload.wikimedia.org/wikipedia/commons/9/9a/fan.jpg', extmetadata: { LicenseShortName: { value: 'CC BY-SA 4.0' }, ImageDescription: { value: 'A mesmerizing play of colours at the carnival' } } })] },
+  { pageid: 107, index: 7, title: 'File:YouTube comment section (2020).png', imageinfo: [ii({ url: 'https://upload.wikimedia.org/wikipedia/commons/f/fd/yt.png', mime: 'image/png', extmetadata: { LicenseShortName: { value: 'CC BY-SA 4.0' }, Categories: { value: 'Lionel Messi' } } })] },
 ] } };
 const commonsVideos = { query: { pages: [
-  { pageid: 201, index: 1, title: 'File:Messi training.webm', imageinfo: [{ url: 'https://upload.wikimedia.org/wikipedia/commons/f/f0/train.webm', thumburl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/f/f0/train.webm/640px.jpg', width: 1280, height: 720, size: 9e6, duration: 21, mime: 'video/webm', descriptionurl: 'https://commons.wikimedia.org/wiki/File:train.webm', extmetadata: { LicenseShortName: { value: 'CC BY 3.0' }, Artist: { value: 'Club TV' } } }] },
+  { pageid: 201, index: 1, title: 'File:Messi training.webm', imageinfo: [{ url: 'https://upload.wikimedia.org/wikipedia/commons/f/f0/train.webm', thumburl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/f/f0/train.webm/640px.jpg', width: 1280, height: 720, size: 9e6, duration: 21, mime: 'video/webm', descriptionurl: 'https://commons.wikimedia.org/wiki/File:train.webm', extmetadata: { LicenseShortName: { value: 'CC BY 3.0' }, Artist: { value: 'Club TV' }, Categories: { value: 'Lionel Messi|Training' } } }] },
+  { pageid: 203, index: 3, title: 'File:Lionel Messi pronunciation.webm', imageinfo: [{ url: 'https://upload.wikimedia.org/wikipedia/commons/2/23/say.webm', width: 0, height: 0, size: 2e4, duration: 1, mime: 'video/webm', extmetadata: { LicenseShortName: { value: 'CC0' } } }] },
   { pageid: 202, index: 2, title: 'File:Old.ogv', imageinfo: [{ url: 'https://upload.wikimedia.org/wikipedia/commons/1/12/old.ogv', width: 640, height: 480, mime: 'video/ogg', extmetadata: { LicenseShortName: { value: 'Public domain' } } }] },
 ] } };
 globalThis.fetch = async (url, init) => {
@@ -52,7 +55,7 @@ try {
   // No keys at all: real archives still give real photos and clips of named subjects.
   delete process.env.PEXELS_API_KEY; delete process.env.PIXABAY_API_KEY;
   const real = await S.searchStock('Lionel Messi', { kind: 'photo', orientation: 'portrait' });
-  assert.deepEqual(real.items.filter((m) => m.provider === 'wikimedia').map((m) => m.id), ['wikimedia-101', 'wikimedia-104', 'wikimedia-105'], 'search order kept; logos and GFDL-only skipped');
+  assert.deepEqual(real.items.filter((m) => m.provider === 'wikimedia').map((m) => m.id), ['wikimedia-101', 'wikimedia-104', 'wikimedia-105'], 'order kept; logos, GFDL-only, screenshots and off-topic results skipped');
   const messi = real.items.find((m) => m.id === 'wikimedia-101');
   assert.equal(messi.credit, 'Jane Doe', 'artist HTML stripped'); assert.equal(messi.license, 'CC BY-SA 4.0'); assert.equal(messi.attribution, true);
   assert.match(messi.src, /^https:\/\/upload\.wikimedia\.org\/.*1280px/, 'a 1280 px rendition, not the 20 MP original');
@@ -61,7 +64,13 @@ try {
   assert.ok(real.items.some((m) => m.id === 'openverse-ov1') && !real.items.some((m) => m.id === 'openverse-ov2'), 'Openverse: hosts outside the allow-list are dropped');
   assert.ok(calls.some((c) => /license=cc0,pdm,by,by-sa/.test(c.url)), 'only licences that allow reuse');
   const clips = await S.searchStock('Lionel Messi', { kind: 'video', orientation: 'portrait' });
-  assert.deepEqual(clips.items.map((m) => m.id), ['wikimedia-201'], 'only WebM clips (Ogg is skipped)');
+  assert.deepEqual(clips.items.map((m) => m.id), ['wikimedia-201'], 'only WebM clips with a picture (Ogg and audio-only skipped)');
+  // Relevance: the subject must really be there.
+  assert.equal(S.relevance('Lionel Messi mesmerizing play', 'Pink festival fan dance, a mesmerizing play of colours'), 0, 'a name in the query must be in the result');
+  assert.ok(S.relevance('Lionel Messi free kick', 'Lionel Messi takes a free kick against Iceland') >= 0.5);
+  assert.ok(S.relevance('soccer player free kick', 'American football players huddle') < 0.5, 'wrong sport is rejected');
+  assert.ok(S.relevance('Camp Nou stadium', 'Camp Nou, Barcelona: the stadium at night') >= 0.5);
+  assert.ok(S.relevance('Atlético Madrid', 'Atletico Madrid players') > 0, 'accents do not matter');
   assert.equal(clips.items[0].duration, 21);
 
   process.env.PEXELS_API_KEY = 'test-key'; process.env.PIXABAY_API_KEY = 'pix-key';
@@ -69,7 +78,7 @@ try {
   const vids = await S.searchStock('Football Stadium!!', { kind: 'video', orientation: 'portrait', wantShort: 720 });
   assert.equal(calls.find((c) => c.url.includes('api.pexels.com')).auth, 'test-key', 'Pexels key sent as Authorization');
   assert.ok(calls.some((c) => /orientation=portrait/.test(c.url)));
-  assert.equal(vids.items[0].provider, 'wikimedia', 'real archive first');
+  assert.ok(!vids.items.some((m) => m.provider === 'wikimedia'), 'an off-topic archive clip is not offered for "football stadium"');
   const pex = vids.items.find((m) => m.provider === 'pexels');
   assert.equal(pex.src, 'https://videos.pexels.com/video-files/11/hd.mp4', 'right-sized file, never 4K');
   assert.equal(pex.preview, 'https://videos.pexels.com/video-files/11/sd.mp4', 'small file for the in-app preview');
@@ -77,7 +86,7 @@ try {
   assert.ok(!vids.items.some((m) => m.id === 'pexels-v-12'), 'a clip on a foreign host is dropped');
   const pix = vids.items.find((m) => m.provider === 'pixabay');
   assert.equal(pix.src, 'https://cdn.pixabay.com/video/31_medium.mp4');
-  assert.deepEqual(vids.items.map((m) => m.provider), ['wikimedia', 'pexels', 'pixabay'], 'providers interleaved');
+  assert.deepEqual(vids.items.map((m) => m.provider), ['pexels', 'pixabay'], 'providers interleaved');
   // Cached for the day: the same search makes no new requests.
   const before = calls.length;
   await S.searchStock('football stadium', { kind: 'video', orientation: 'portrait', wantShort: 720 });

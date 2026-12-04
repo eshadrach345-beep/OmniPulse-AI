@@ -13,7 +13,7 @@ import { validateTrendRadarOutput } from './lib/trend-radar-validation.js';
 import { assembleParts, toNativeMultiShotPrompt, toDeapiShotPrompt, addDeapiCastNotes, buildCommercialShotPrompts } from './lib/assemble.js';
 import { refineScene, shownInstruction, proseToUnits, thoughtToVisual, type SpokenLine } from './lib/screenplay.js';
 import { renderComposition } from './lib/compositor.js';
-import { planAutoEdit, partSecondsFor, scalePlan, withSinglePart, sanitizeDirection, sanitizeStoredDirection, sanitizeSettings, sanitizeWords, sanitizeSpans, sanitizeProbe, sanitizePlan, sanitizeColorStats, directorPrompt, fallbackDirection, repurposePrompt, outputSize, type AeMedia, type AePlan } from './lib/auto-edit.js';
+import { planAutoEdit, partSecondsFor, scalePlan, withSinglePart, sanitizeDirection, sanitizeStoredDirection, sanitizeSettings, sanitizeWords, sanitizeSpans, sanitizeProbe, sanitizePlan, sanitizeColorStats, directorPrompt, fallbackDirection, repurposePrompt, outputSize, AE_MEDIA_UA, type AeMedia, type AePlan } from './lib/auto-edit.js';
 import { probeMedia, analyzeMedia, renderPart, concatParts } from './lib/auto-edit-runner.js';
 import { ideaPrompt, sanitizeIdeas, type IdeaSource } from './lib/idea-lab.js';
 import { createDraft, mergeAnalysis, saveState, getJob, startRender, claimUnit, completePart, failPart, finishJob, failJob, cancelJob, orderedParts, progress, listJobs, stalledJobs, type JobRow } from './lib/auto-edit-jobs.js';
@@ -4153,16 +4153,50 @@ function aeContinue(target: { base: string; headers: Record<string, string> }, j
   })().catch((e) => console.error('auto-edit background unit', e?.message)));
 }
 
-/** Turns `asset:<id>` cutaways into signed URLs (only the creator's own uploads); stock footage is fetched as is. */
+/**
+ * Turns `asset:<id>` cutaways (the creator's own uploads) and `pin:<path>` copies (archive photos saved at render start)
+ * into signed URLs; other stock footage is fetched as is. Anything that is not this creator's is dropped.
+ */
 async function aeMediaResolver(plan: AePlan, userId: string): Promise<{ plan: AePlan; media: (m: AeMedia) => string }> {
   const ids = [...new Set((plan.visuals || []).filter((v) => v.media.provider === 'library').map((v) => v.media.src.slice(6)))];
   const urls = new Map<string, string>();
   if (ids.length) {
     const rows = await sql()`SELECT id, pathname FROM media_assets WHERE user_id = ${userId} AND id = ANY(${ids})`;
-    for (const r of rows as any[]) urls.set(String(r.id), await aeSigned(String(r.pathname), 30));
+    for (const r of rows as any[]) urls.set(`asset:${r.id}`, await aeSigned(String(r.pathname), 30));
   }
-  const visuals = (plan.visuals || []).filter((v) => v.media.provider !== 'library' || urls.has(v.media.src.slice(6)));
-  return { plan: { ...plan, visuals }, media: (m) => (m.provider === 'library' ? urls.get(m.src.slice(6)) || '' : m.src) };
+  for (const v of plan.visuals || []) {
+    const src = v.media.src;
+    if (src.startsWith('pin:') && src.slice(4).startsWith(`autoedit/${userId}/`) && !urls.has(src)) urls.set(src, await aeSigned(src.slice(4), 30));
+  }
+  const visuals = (plan.visuals || []).filter((v) => !/^(asset|pin):/.test(v.media.src) || urls.has(v.media.src));
+  return { plan: { ...plan, visuals }, media: (m) => urls.get(m.src) || m.src };
+}
+
+/**
+ * Archive photos and clips (Wikimedia, Openverse) are copied into this job's storage when the render starts: every part
+ * then reads our copy instead of asking Wikimedia again (it refuses bursts of downloads from servers).
+ */
+async function aePinMedia(plan: AePlan, userId: string, budgetMs = 25_000): Promise<AePlan> {
+  const deadline = Date.now() + budgetMs;
+  const todo = [...new Map((plan.visuals || []).filter((v) => (v.media.provider === 'wikimedia' || v.media.provider === 'openverse') && /^https:/.test(v.media.src)).map((v) => [v.media.src, v.media] as [string, AeMedia])).values()];
+  const pinned = new Map<string, string>();
+  const one = async (m: AeMedia) => {
+    if (Date.now() > deadline) return;
+    try {
+      const r = await fetch(m.src, { headers: { 'User-Agent': AE_MEDIA_UA }, signal: AbortSignal.timeout(Math.max(2000, Math.min(15_000, deadline - Date.now()))) });
+      if (!r.ok) { console.warn('auto-edit pin refused', r.status, m.src.slice(0, 120)); return; }
+      const type = String(r.headers.get('content-type') || '');
+      const ext = m.kind === 'video' ? (/mp4/.test(type) ? 'mp4' : 'webm') : /png/.test(type) ? 'png' : /webp/.test(type) ? 'webp' : 'jpg';
+      const body = Buffer.from(await r.arrayBuffer());
+      if (body.length > 80 * 1024 ** 2) return;
+      const path = `${aePrefix(userId, plan.jobId)}media-${crypto.createHash('sha256').update(m.src).digest('hex').slice(0, 24)}.${ext}`;
+      await put(path, body, { access: 'private', token: process.env.BLOB_READ_WRITE_TOKEN, contentType: type || (m.kind === 'video' ? 'video/webm' : 'image/jpeg'), addRandomSuffix: false, allowOverwrite: true });
+      pinned.set(m.src, `pin:${path}`);
+    } catch (e: any) { console.warn('auto-edit pin failed', e?.message, m.src.slice(0, 120)); }
+  };
+  for (let i = 0; i < todo.length; i += 4) await Promise.all(todo.slice(i, i + 4).map(one));
+  if (!pinned.size) return plan;
+  return { ...plan, visuals: plan.visuals.map((v) => (pinned.has(v.media.src) ? { ...v, media: { ...v.media, src: pinned.get(v.media.src) as string } } : v)) };
 }
 
 async function aeJoin(job: JobRow) {
@@ -4185,7 +4219,8 @@ async function aeJoin(job: JobRow) {
     await sql()`INSERT INTO media_assets (id, user_id, pathname, blob_url, original_name, content_type, size_bytes) VALUES (${id}, ${job.user_id}, ${blob.pathname}, ${blob.url}, ${name}, 'video/mp4', ${stat.size})`;
     const frames = parts.length ? parts[parts.length - 1].f1 : 0;
     await finishJob(q, job.id, { asset: { id, name, contentType: 'video/mp4', size: stat.size, createdAt: new Date().toISOString() }, pathname: blob.pathname, duration: frames / 30 });
-    await del([...paths, `${aePrefix(job.user_id, job.id)}speech.mp3`, `${aePrefix(job.user_id, job.id)}preview.mp4`]).catch((e: any) => console.error('auto-edit cleanup', e?.message));
+    const pins = ((job.plan?.visuals || []) as any[]).map((v) => String(v?.media?.src || '')).filter((src) => src.startsWith(`pin:${aePrefix(job.user_id, job.id)}`)).map((src) => src.slice(4));
+    await del([...paths, ...new Set(pins), `${aePrefix(job.user_id, job.id)}speech.mp3`, `${aePrefix(job.user_id, job.id)}preview.mp4`]).catch((e: any) => console.error('auto-edit cleanup', e?.message));
   } catch (error: any) {
     console.error('auto-edit join failed', String(error?.message || '').slice(0, 600));
     await failJob(q, job.id, 'Joining the parts into one video failed. Press Render again.');
@@ -4244,6 +4279,7 @@ const autoEditRenderStart: Handler = async ({ req, res, body }) => {
   if (!job) throw new HttpError(500, 'Could not start this render.');
   if ((job.status === 'rendering' || job.status === 'joining') && !body.restart) { json(res, 200, { ok: true, jobId: job.id, alreadyRunning: true }); return; }
   const title = str(body.title, 120) || String(asset.original_name || 'Auto-Edit').replace(/\.[a-z0-9]{2,5}$/i, '');
+  plan = await aePinMedia(plan, row.id).catch((e) => { console.error('auto-edit pin', e?.message); return plan as AePlan; });
   const started = await startRender(q, { id: job.id, userId: row.id, plan, title, parts: plan.parts });
   if (!started) throw new HttpError(409, 'This edit is being joined right now. Wait a moment and refresh.', 'AE_BUSY');
   json(res, 200, { ok: true, jobId: job.id });
@@ -4312,7 +4348,7 @@ const autoEditPreview: Handler = async ({ req, res, body }) => {
   try { plan = sanitizePlan(body.plan); } catch { throw new HttpError(400, 'The edit plan is invalid. Re-plan the edit and try again.', 'AE_PLAN_INVALID'); }
   const { url } = await aeAsset(row, plan.assetId);
   const startFrame = Math.max(0, Math.min(plan.frames - 1, Math.round((Number(body.startSec) || 0) * 30)));
-  const resolved = await aeMediaResolver(plan, row.id);
+  const resolved = await aeMediaResolver(await aePinMedia(plan, row.id, 12_000).catch(() => plan), row.id);
   const small = withSinglePart(scalePlan(resolved.plan, 480), startFrame, Math.min(plan.frames, startFrame + 8 * 30));
   const fs = await import('node:fs/promises');
   const { createReadStream } = await import('node:fs');
