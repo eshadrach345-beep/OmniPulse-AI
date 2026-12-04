@@ -1,5 +1,5 @@
 // OmniPulse Auto-Edit: the FFmpeg half. Probing, the single analysis pass, part renders and the final join.
-import { buildPartCommand, type AeColorStats, type AePlan, type AeProbe, type AeSpan } from './auto-edit.js';
+import { buildPartCommand, type AeColorStats, type AeMedia, type AePlan, type AeProbe, type AeSpan } from './auto-edit.js';
 
 export async function ffmpegBin(): Promise<string> {
   if (process.env.FFMPEG_PATH) return process.env.FFMPEG_PATH;
@@ -113,21 +113,34 @@ export async function analyzeMedia(source: string, probe: AeProbe, workDir: stri
   return { speechFile: hasSpeech ? speechFile : null, silences: parseSilences(stderr), loudnessI: parseLoudness(stderr), color: parseSignalStats(stats) };
 }
 
-export async function renderPart(plan: AePlan, partIndex: number, source: string, workDir: string, fontsDir: string, timeoutMs: number, opts: { preview?: boolean } = {}): Promise<{ file: string; frames: number }> {
+export async function renderPart(plan: AePlan, partIndex: number, source: string, workDir: string, fontsDir: string, timeoutMs: number, opts: { preview?: boolean; media?: (m: AeMedia) => string } = {}): Promise<{ file: string; frames: number; droppedVisuals?: boolean }> {
   const path = await import('node:path');
   const fs = await import('node:fs/promises');
   const ext = opts.preview ? 'mp4' : 'mov';
   const ass = path.join(workDir, `part-${partIndex}.ass`);
   const output = path.join(workDir, `part-${partIndex}.tmp.${ext}`);
-  const cmd = buildPartCommand(plan, partIndex, source, { ass, fontsDir, output }, opts);
-  await fs.writeFile(ass, cmd.ass, 'utf8');
-  const { code, stderr, timedOut } = await runFfmpeg(cmd.args, timeoutMs);
+  const started = Date.now();
+  const part = plan.parts[partIndex];
+  const hasVisuals = (plan.visuals || []).some((v) => part && v.e > part.f0 / 30 && v.s < part.f1 / 30);
+  const attempt = async (skipVisuals: boolean, budget: number) => {
+    const cmd = buildPartCommand(plan, partIndex, source, { ass, fontsDir, output }, { ...opts, skipVisuals });
+    await fs.writeFile(ass, cmd.ass, 'utf8');
+    return runFfmpeg(cmd.args, budget);
+  };
+  let { code, stderr, timedOut } = await attempt(false, timeoutMs);
+  let droppedVisuals = false;
+  // A cutaway that cannot be fetched (removed from the library, network hiccup) must not sink the whole video:
+  // render this part again without its cutaways when there is still time.
+  if (!timedOut && code !== 0 && hasVisuals && timeoutMs - (Date.now() - started) > 12_000) {
+    console.warn('auto-edit part with cutaways failed; retrying without them', stderr.slice(-400));
+    ({ code, stderr, timedOut } = await attempt(true, timeoutMs - (Date.now() - started) - 1000));
+    droppedVisuals = true;
+  }
   if (timedOut) throw new Error('PART_TIMEOUT');
   if (code !== 0) throw new Error(`PART_FAILED: ${stderr.slice(-900)}`);
   const final = path.join(workDir, `part-${partIndex}.${ext}`);
   await fs.rename(output, final);
-  const part = plan.parts[partIndex];
-  return { file: final, frames: part.f1 - part.f0 };
+  return { file: final, frames: part.f1 - part.f0, droppedVisuals };
 }
 
 /** Joins finished parts without re-encoding the picture; audio is encoded once for the whole film. */

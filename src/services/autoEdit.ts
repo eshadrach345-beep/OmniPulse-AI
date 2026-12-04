@@ -10,20 +10,32 @@ export type AeSkin = 'off' | 'natural' | 'glow';
 export type AeVoice = 'off' | 'clean' | 'studio';
 export type AeCaptionStyle = 'off' | 'pop' | 'clean';
 export type AeFormat = 'original' | '9:16' | '1:1' | '16:9';
+export type AeDisplay = 'full' | 'split' | 'card' | 'pip' | 'flash';
+export type AeStyleId = 'auto' | 'sports' | 'business' | 'story' | 'education' | 'lifestyle' | 'podcast' | 'motivation' | 'comedy';
+export type AeBroll = 'off' | 'light' | 'balanced' | 'heavy';
 export interface AeSettings {
   pace: AePace; removeFillers: boolean; removeStutters: boolean; removeRetakes: boolean; aggressiveFillers: boolean;
   punchIns: boolean; emphasisZoom: boolean; suspense: boolean; hookTitle: boolean; keyPoints: boolean; progressBar: boolean; soundFx: boolean; cta: boolean;
   captions: AeCaptionStyle; accent: string; look: AeLook; skin: AeSkin; voice: AeVoice; format: AeFormat;
+  style: AeStyleId; broll: AeBroll; display: AeDisplay | 'auto';
 }
 export const DEFAULT_SETTINGS: AeSettings = {
   pace: 'tight', removeFillers: true, removeStutters: true, removeRetakes: true, aggressiveFillers: false,
   punchIns: true, emphasisZoom: true, suspense: true, hookTitle: true, keyPoints: true, progressBar: true, soundFx: true, cta: true,
   captions: 'pop', accent: '#FFD84D', look: 'natural', skin: 'natural', voice: 'studio', format: 'original',
+  style: 'auto', broll: 'balanced', display: 'auto',
 };
+export interface AeMedia {
+  provider: 'pexels' | 'pixabay' | 'openverse' | 'library'; id: string; kind: 'video' | 'photo'; src: string; thumb: string; preview: string;
+  w: number; h: number; duration: number; credit: string; creditUrl: string; pageUrl: string; license: string; attribution: boolean;
+}
+export interface AeVisualCue { word: number; query: string; alt: string; label: string; display: AeDisplay | 'auto'; kind: 'video' | 'photo' | 'any'; media?: AeMedia | null; off?: boolean; user?: boolean }
+export interface AeVisual { s: number; e: number; display: AeDisplay; label: string; media: AeMedia; cue: number; start: number }
 export interface AeDirection {
   source: 'ai' | 'fallback'; message: string; summary: string; audience: string; tone: string; hookTitle: string; titleOptions: string[];
   keyPoints: { word: number; label: string }[]; emphasis: number[]; suspense: { startWord: number; revealWord: number; teaser: string } | null;
   retakes: { fromWord: number; toWord: number; reason: string }[]; cta: string; broll: { word: number; idea: string }[];
+  visuals: AeVisualCue[]; corrections: { from: string; to: string }[]; niche: string;
   publish: { caption: string; hashtags: string[]; description: string; thumbnailText: string; blogTitle: string; blogOutline: string[] };
   critique: { hook: number; clarity: number; pacing: number; notes: string[] };
 }
@@ -35,7 +47,7 @@ export interface AeRemoved { kind: 'filler' | 'stutter' | 'retake' | 'pause'; s:
 export interface AePart { f0: number; f1: number }
 export interface AePlan {
   version: 1; jobId: string; assetId: string; width: number; height: number; frames: number; sourceDuration: number; hasAudio: boolean; hdr?: boolean;
-  segments: AeSegment[]; captions: AeCaptionWord[]; overlays: AeOverlay[]; fx: AeFx[]; removed: AeRemoved[];
+  segments: AeSegment[]; captions: AeCaptionWord[]; overlays: AeOverlay[]; visuals: AeVisual[]; fx: AeFx[]; removed: AeRemoved[];
   grade: { gamma: number; contrast: number; saturation: number; brightness: number; r: number; g: number; b: number; look: AeLook };
   gainDb: number; settings: AeSettings; parts: AePart[];
   stats: { fillers: number; stutters: number; retakes: number; pauses: number; secondsRemoved: number; cuts: number };
@@ -59,6 +71,19 @@ export interface AeSavedState { settings?: AeSettings; direction?: AeDirection; 
 
 export const FPS = 30;
 
+/** Creator styles (editing patterns per niche). The server owns the rhythm; these set the matching look and feel. */
+export const CREATOR_STYLES: { id: Exclude<AeStyleId, 'auto'>; name: string; hint: string; settings: Partial<AeSettings> }[] = [
+  { id: 'sports', name: 'Sports & hype', hint: 'Fast cuts, action footage, flash hits', settings: { style: 'sports', pace: 'snappy', captions: 'pop', look: 'vibrant', soundFx: true, emphasisZoom: true, punchIns: true, suspense: true, broll: 'heavy' } },
+  { id: 'business', name: 'Business & money', hint: 'Show every point, bold captions', settings: { style: 'business', pace: 'snappy', captions: 'pop', look: 'natural', soundFx: true, emphasisZoom: true, punchIns: true, broll: 'balanced' } },
+  { id: 'story', name: 'Story & documentary', hint: 'Cinematic footage, breathing room', settings: { style: 'story', pace: 'natural', captions: 'clean', look: 'cinematic', soundFx: true, emphasisZoom: false, punchIns: false, suspense: true, broll: 'heavy' } },
+  { id: 'education', name: 'Education & how-to', hint: 'Split screen to show the thing', settings: { style: 'education', pace: 'tight', captions: 'clean', look: 'natural', soundFx: false, emphasisZoom: true, punchIns: true, progressBar: true, broll: 'balanced' } },
+  { id: 'lifestyle', name: 'Vlog & lifestyle', hint: 'Warm look, photo pops', settings: { style: 'lifestyle', pace: 'tight', captions: 'clean', look: 'warm', soundFx: false, emphasisZoom: false, punchIns: true, broll: 'balanced' } },
+  { id: 'podcast', name: 'Podcast & interview', hint: 'Big captions, small cutaway windows', settings: { style: 'podcast', pace: 'tight', captions: 'pop', look: 'moody', soundFx: false, emphasisZoom: true, punchIns: true, broll: 'light' } },
+  { id: 'motivation', name: 'Motivation', hint: 'Cinematic footage, tension, impact', settings: { style: 'motivation', pace: 'natural', captions: 'pop', look: 'cinematic', soundFx: true, suspense: true, emphasisZoom: true, broll: 'heavy' } },
+  { id: 'comedy', name: 'Comedy & reaction', hint: 'Punch-ins, quick reaction windows', settings: { style: 'comedy', pace: 'snappy', captions: 'pop', look: 'vibrant', soundFx: true, emphasisZoom: true, punchIns: true, broll: 'light' } },
+];
+export const DISPLAY_LABEL: Record<AeDisplay, string> = { full: 'Full screen', split: 'Split screen', card: 'Photo card', pip: 'Small window', flash: 'Quick flash' };
+
 export const AutoEditApi = {
   analyze: (assetId: string) => api.post<AnalyzeResult>('/auto-edit/analyze', { assetId }),
   transcribe: (jobId: string, language: string) => api.post<TranscribeResult>('/auto-edit/transcribe', { jobId, language }),
@@ -70,6 +95,8 @@ export const AutoEditApi = {
   session: (jobId: string) => api.get<{ job: AeJob; analysis: AeSavedAnalysis | null; state: AeSavedState }>(`/auto-edit/job?id=${encodeURIComponent(jobId)}&session=1`),
   jobs: () => api.get<{ jobs: AeJobSummary[] }>('/auto-edit/jobs'),
   cancel: (jobId: string) => api.post<{ ok: true }>('/auto-edit/cancel', { jobId }),
+  stock: (q: string, kind: 'video' | 'photo', orientation: 'portrait' | 'landscape' | 'square', short: number, page = 1) =>
+    api.get<{ items: AeMedia[]; providers: string[]; note: string; available: { pexels: boolean; pixabay: boolean; openverse: boolean } }>(`/auto-edit/stock?q=${encodeURIComponent(q)}&kind=${kind}&orientation=${orientation}&short=${short}&page=${page}`),
   preview: (plan: AePlan, startSec: number) => api.post<{ url: string; startSec: number; seconds: number }>('/auto-edit/preview', { plan: lean(plan), startSec }),
   repurpose: (body: { kind: 'blog' | 'thread' | 'newsletter'; transcript: string; title: string; message: string; language: string }) =>
     api.post<{ kind: string; title: string; metaDescription: string; slug: string; markdown: string }>('/auto-edit/repurpose', body),
@@ -149,7 +176,7 @@ export function segmentTable(plan: AePlan) {
 }
 
 export function captionLines(words: AeCaptionWord[], vertical: boolean) {
-  const maxWords = vertical ? 3 : 6, maxChars = vertical ? 18 : 34;
+  const maxWords = vertical ? 3 : 6, maxChars = vertical ? 15 : 30;
   const lines: AeCaptionWord[][] = [];
   let cur: AeCaptionWord[] = [];
   for (const w of words) {

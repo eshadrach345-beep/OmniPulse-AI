@@ -13,11 +13,12 @@ import { validateTrendRadarOutput } from './lib/trend-radar-validation.js';
 import { assembleParts, toNativeMultiShotPrompt, toDeapiShotPrompt, addDeapiCastNotes, buildCommercialShotPrompts } from './lib/assemble.js';
 import { refineScene, shownInstruction, proseToUnits, thoughtToVisual, type SpokenLine } from './lib/screenplay.js';
 import { renderComposition } from './lib/compositor.js';
-import { planAutoEdit, partSecondsFor, scalePlan, withSinglePart, sanitizeDirection, sanitizeStoredDirection, sanitizeSettings, sanitizeWords, sanitizeSpans, sanitizeProbe, sanitizePlan, sanitizeColorStats, directorPrompt, fallbackDirection, repurposePrompt } from './lib/auto-edit.js';
+import { planAutoEdit, partSecondsFor, scalePlan, withSinglePart, sanitizeDirection, sanitizeStoredDirection, sanitizeSettings, sanitizeWords, sanitizeSpans, sanitizeProbe, sanitizePlan, sanitizeColorStats, directorPrompt, fallbackDirection, repurposePrompt, outputSize, type AeMedia, type AePlan } from './lib/auto-edit.js';
 import { probeMedia, analyzeMedia, renderPart, concatParts } from './lib/auto-edit-runner.js';
 import { ideaPrompt, sanitizeIdeas, type IdeaSource } from './lib/idea-lab.js';
 import { createDraft, mergeAnalysis, saveState, getJob, startRender, claimUnit, completePart, failPart, finishJob, failJob, cancelJob, orderedParts, progress, listJobs, stalledJobs, type JobRow } from './lib/auto-edit-jobs.js';
 import { waitUntil } from '@vercel/functions';
+import { fillVisualMedia, searchStock, stockProviders, type StockCache, type Orientation } from './lib/stock.js';
 import { buildSceneKeyframePrompt, buildCanonicalPropLock, chooseSceneKeyframeReference, resolveSceneOpeningFrameUrl } from './lib/scene-keyframe.js';
 import { mergeClips, lastFrameJpeg, sampleVideoFrames, sampleVideoFileFrames } from './lib/merge.js';
 import { parseVideoProvider, shouldAttemptKlingMultiShot, shouldFallbackToDeapi, requiresKlingMultiShot, isVeoProvider } from './lib/video-provider-policy.js';
@@ -1997,6 +1998,7 @@ const cronDispatch: Handler = async ({ req, res, query }) => {
     await sql()`UPDATE scheduled_posts SET status=${ok.length ? 'done' : 'failed'}, results=${JSON.stringify(results)}::jsonb WHERE id=${j.id}`;
     if (ok.length) mail.published(u.email, u.name, j.title, ok.map((r) => r.name)).catch((e) => console.error(e));
   }
+  await sql()`DELETE FROM ae_stock_cache WHERE created_at < now() - interval '2 days'`.catch(() => undefined);
   // Safety net for Auto-Edit renders whose background workers stopped while nobody had the page open.
   for (const stalled of await stalledJobs(sql()).catch(() => [] as any[])) await aeKick(aeWorkerBase(req), String(stalled.id), 2);
   // Safety net for series episodes: advance any that no browser has polled for two minutes (for example the tab was closed).
@@ -4055,7 +4057,32 @@ const autoEditTranscribe: Handler = async ({ req, res, body }) => {
 };
 
 /** Step 3: the AI reads the message and directs the edit; the cut list itself is built deterministically. */
+/** Stock-search answers shared by every creator for 24 hours (also keeps us far inside the libraries' rate limits). */
+const aeStockCache: StockCache = {
+  get: async (key) => {
+    const rows = await sql()`SELECT items FROM ae_stock_cache WHERE key = ${key} AND created_at > now() - interval '24 hours' LIMIT 1`;
+    return rows[0] ? (rows[0].items as AeMedia[]) : null;
+  },
+  set: async (key, items) => {
+    await sql()`INSERT INTO ae_stock_cache (key, items) VALUES (${key}, ${JSON.stringify(items)}::jsonb) ON CONFLICT (key) DO UPDATE SET items = EXCLUDED.items, created_at = now()`;
+  },
+};
+const aeOrientation = (w: number, h: number): Orientation => (h > w * 1.1 ? 'portrait' : w > h * 1.1 ? 'landscape' : 'square');
+
+/** Search free-to-use footage for a cutaway (the creator's "Replace" button). */
+const autoEditStock: Handler = async ({ req, res, query }) => {
+  const { row } = await requireAccess(req);
+  await rateLimit(`ae-stock:${row.id}`, 150, 3600);
+  const kind = query.get('kind') === 'photo' ? 'photo' : 'video';
+  const o = query.get('orientation');
+  const orientation: Orientation = o === 'landscape' || o === 'square' ? o : 'portrait';
+  const wantShort = Math.min(1080, Math.max(360, Number(query.get('short')) || 720));
+  const r = await searchStock(String(query.get('q') || ''), { kind, orientation, wantShort, perPage: 18, page: Number(query.get('page')) || 1, cache: aeStockCache });
+  json(res, 200, { ...r, available: stockProviders() });
+};
+
 const autoEditPlan: Handler = async ({ req, res, body }) => {
+  const started = Date.now();
   const { row } = await requireAccess(req);
   await rateLimit(`ae-plan:${row.id}`, 80, 3600);
   const jobId = aeJobId(body.jobId);
@@ -4071,14 +4098,25 @@ const autoEditPlan: Handler = async ({ req, res, body }) => {
   if (body.direction && typeof body.direction === 'object') direction = sanitizeStoredDirection(body.direction, words.length);
   else if (words.length >= 8) {
     try {
-      const raw = await geminiJson(directorPrompt(words, { goal: str(body.goal, 300), platform: str(body.platform, 40), language: analysis.language, durationSec: probe.duration }), { timeoutMs: 30_000, deadlineMs: 40_000, maxTokens: 3500 });
+      const raw = await geminiJson(directorPrompt(words, { goal: str(body.goal, 300), platform: str(body.platform, 40), language: analysis.language, durationSec: probe.duration }), { timeoutMs: 30_000, deadlineMs: 38_000, maxTokens: 5000 });
       direction = sanitizeDirection(raw, words);
     } catch (e: any) {
       console.error('auto-edit director failed', e?.message);
       aiNote = 'The AI director was busy, so this plan uses automatic cleanup and enhancement only. Press "Re-read the video" to try again.';
     }
   } else aiNote = words.length ? 'There is very little speech, so the edit focuses on pacing, picture and sound.' : 'No speech was found, so the edit focuses on silences, picture and sound.';
+  // Find real footage for any cutaway that has not been searched yet (new AI direction, or one the creator just added).
+  let stockNote = '';
+  if (settings.broll !== 'off' && direction.visuals.some((c) => c.media === undefined && !c.off)) {
+    const size = outputSize(probe, settings.format);
+    const budgetMs = Math.max(3_000, 50_000 - (Date.now() - started));
+    await fillVisualMedia(direction, { orientation: aeOrientation(size.width, size.height), wantShort: Math.min(size.width, size.height), cache: aeStockCache, budgetMs })
+      .catch((e) => console.error('auto-edit footage search failed', e?.message));
+    const have = stockProviders();
+    if (!have.pexels && !have.pixabay) stockNote = 'Cutaways use free photos for now. Add a free PEXELS_API_KEY in Vercel to get real video footage.';
+  }
   const plan = planAutoEdit({ jobId, assetId: asset.id, analysis, settings, direction, partSeconds: Number(body.partSeconds) > 0 ? Math.min(12, Math.max(2, Number(body.partSeconds))) : undefined });
+  if (stockNote && !aiNote) aiNote = stockNote;
   // Remember the choices so the edit reopens exactly as it was left (no second AI call needed).
   const title = direction.titleOptions[0] || direction.hookTitle || String(asset.original_name || '').replace(/\.[a-z0-9]{2,5}$/i, '');
   await saveState(sql(), jobId, row.id, { settings, direction, goal: str(body.goal, 300), platform: str(body.platform, 40), aiNote }, title.slice(0, 120))
@@ -4113,6 +4151,18 @@ function aeContinue(target: { base: string; headers: Record<string, string> }, j
     const r = await aeProcessUnit(jobId);
     if (r.unit === 'part') await aeKick(target, jobId, 1);
   })().catch((e) => console.error('auto-edit background unit', e?.message)));
+}
+
+/** Turns `asset:<id>` cutaways into signed URLs (only the creator's own uploads); stock footage is fetched as is. */
+async function aeMediaResolver(plan: AePlan, userId: string): Promise<{ plan: AePlan; media: (m: AeMedia) => string }> {
+  const ids = [...new Set((plan.visuals || []).filter((v) => v.media.provider === 'library').map((v) => v.media.src.slice(6)))];
+  const urls = new Map<string, string>();
+  if (ids.length) {
+    const rows = await sql()`SELECT id, pathname FROM media_assets WHERE user_id = ${userId} AND id = ANY(${ids})`;
+    for (const r of rows as any[]) urls.set(String(r.id), await aeSigned(String(r.pathname), 30));
+  }
+  const visuals = (plan.visuals || []).filter((v) => v.media.provider !== 'library' || urls.has(v.media.src.slice(6)));
+  return { plan: { ...plan, visuals }, media: (m) => (m.provider === 'library' ? urls.get(m.src.slice(6)) || '' : m.src) };
 }
 
 async function aeJoin(job: JobRow) {
@@ -4161,7 +4211,8 @@ async function aeProcessUnit(jobId: string): Promise<{ unit: 'part' | 'join' | '
   const workDir = await aeWorkDir();
   try {
     const url = await aeSigned(String(assets[0].pathname));
-    const result = await renderPart(withSinglePart(plan, unit.f0, unit.f1), 0, url, workDir, await aeFonts(), 44_000);
+    const resolved = await aeMediaResolver(plan, job.user_id);
+    const result = await renderPart(withSinglePart(resolved.plan, unit.f0, unit.f1), 0, url, workDir, await aeFonts(), 44_000, { media: resolved.media });
     await put(aePartPath(job.user_id, jobId, unit.f0, unit.f1), createReadStream(result.file), { access: 'private', token: process.env.BLOB_READ_WRITE_TOKEN, contentType: 'video/quicktime', addRandomSuffix: false, allowOverwrite: true });
     return { unit: 'part', outcome: (await completePart(q, jobId, unit)) ? 'done' : 'stale' };
   } catch (error: any) {
@@ -4261,13 +4312,14 @@ const autoEditPreview: Handler = async ({ req, res, body }) => {
   try { plan = sanitizePlan(body.plan); } catch { throw new HttpError(400, 'The edit plan is invalid. Re-plan the edit and try again.', 'AE_PLAN_INVALID'); }
   const { url } = await aeAsset(row, plan.assetId);
   const startFrame = Math.max(0, Math.min(plan.frames - 1, Math.round((Number(body.startSec) || 0) * 30)));
-  const small = withSinglePart(scalePlan(plan, 480), startFrame, Math.min(plan.frames, startFrame + 8 * 30));
+  const resolved = await aeMediaResolver(plan, row.id);
+  const small = withSinglePart(scalePlan(resolved.plan, 480), startFrame, Math.min(plan.frames, startFrame + 8 * 30));
   const fs = await import('node:fs/promises');
   const { createReadStream } = await import('node:fs');
   const workDir = await aeWorkDir();
   try {
     let result;
-    try { result = await renderPart(small, 0, url, workDir, await aeFonts(), 42_000, { preview: true }); }
+    try { result = await renderPart(small, 0, url, workDir, await aeFonts(), 42_000, { preview: true, media: resolved.media }); }
     catch (e: any) {
       console.error('auto-edit preview failed', String(e?.message || '').slice(0, 600));
       throw new HttpError(e?.message === 'PART_TIMEOUT' ? 504 : 424, 'The preview could not be made right now. Try again, or render the full video.', 'AE_PREVIEW_FAILED');
@@ -4346,7 +4398,7 @@ const routes: Record<string, Handler> = {
   'POST /auto-edit/analyze': autoEditAnalyze, 'POST /auto-edit/transcribe': autoEditTranscribe, 'POST /auto-edit/plan': autoEditPlan,
   'POST /ai/idea-lab': ideaLab,
   'POST /auto-edit/render-start': autoEditRenderStart, 'POST /auto-edit/work': autoEditWork, 'GET /auto-edit/job': autoEditJob, 'GET /auto-edit/jobs': autoEditJobs,
-  'POST /auto-edit/cancel': autoEditCancel, 'POST /auto-edit/preview': autoEditPreview, 'POST /auto-edit/repurpose': autoEditRepurpose,
+  'POST /auto-edit/cancel': autoEditCancel, 'POST /auto-edit/preview': autoEditPreview, 'GET /auto-edit/stock': autoEditStock, 'POST /auto-edit/repurpose': autoEditRepurpose,
   // Public liveness endpoint intentionally reveals no deployment, provider, or secret-configuration details.
   'GET /health': async ({ res }) => json(res, 200, { ok: true }),
 };

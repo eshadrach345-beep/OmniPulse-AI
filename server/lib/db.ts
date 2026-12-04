@@ -237,6 +237,11 @@ export function ensureSchema(): Promise<void> {
         token TEXT,
         PRIMARY KEY (job_id, f0)
       )`;
+      await q`CREATE TABLE IF NOT EXISTS ae_stock_cache (
+        key TEXT PRIMARY KEY,
+        items JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`;
       await q`CREATE TABLE IF NOT EXISTS webhook_events (
         id TEXT PRIMARY KEY,
         received_at TIMESTAMPTZ NOT NULL DEFAULT now()
