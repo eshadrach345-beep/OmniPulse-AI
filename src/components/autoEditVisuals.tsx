@@ -2,13 +2,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Eye, EyeOff, Film, ImageIcon, Loader2, Play, Plus, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react';
-import { listMedia, mediaUrl } from '../services/media';
+import { listMedia, mediaUrl, uploadMediaFile } from '../services/media';
 import {
   AeAnalysis, AeDirection, AeDisplay, AeMedia, AePlan, AeSettings, AeVisual, AeVisualCue, AutoEditApi, CREATOR_STYLES, DISPLAY_LABEL, fmtTime, segmentTable,
 } from '../services/autoEdit';
 
 export const DISPLAYS: AeDisplay[] = ['full', 'split', 'card', 'pip', 'flash'];
-const PROVIDER: Record<AeMedia['provider'], string> = { pexels: 'Pexels', pixabay: 'Pixabay', openverse: 'Openverse', library: 'Your uploads' };
+const PROVIDER: Record<AeMedia['provider'], string> = { wikimedia: 'Wikimedia Commons', pexels: 'Pexels', pixabay: 'Pixabay', openverse: 'Openverse', library: 'Your uploads' };
 
 export const orientationOf = (plan: AePlan): 'portrait' | 'landscape' | 'square' => (plan.height > plan.width * 1.1 ? 'portrait' : plan.width > plan.height * 1.1 ? 'landscape' : 'square');
 
@@ -80,7 +80,7 @@ export const VisualsPanel: React.FC<{
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="text-[15px] font-semibold text-white">Real footage</p>
-            <p className="mt-0.5 text-[12.5px] leading-snug text-slate-400">Cutaways that show what you are talking about: real people, places and moments from free-to-use libraries, colour-matched to your video.</p>
+            <p className="mt-0.5 text-[12.5px] leading-snug text-slate-400">Real photos and clips of exactly what you talk about (the people, places, trophies and moments you name), colour-matched to your video. Swap any of them, or use your own.</p>
           </div>
           {(searching || replanning) && <span className="ui-chip shrink-0"><Loader2 className="animate-spin" />{searching ? 'Finding footage' : 'Updating'}</span>}
         </div>
@@ -142,7 +142,7 @@ export const VisualsPanel: React.FC<{
             })}
           </ul>
           <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
-            Footage comes from <a href="https://www.pexels.com" target="_blank" rel="noreferrer" className="underline">Pexels</a> and <a href="https://pixabay.com" target="_blank" rel="noreferrer" className="underline">Pixabay</a> (free for commercial use and editing, no credit required) and CC-licensed photos via Openverse{credits.required.length ? ' — those need the credit line we give you after rendering' : ''}. Clips from other creators' videos are never used.
+            Real photos and clips come from <a href="https://commons.wikimedia.org" target="_blank" rel="noreferrer" className="underline">Wikimedia Commons</a> and Creative Commons collections, licensed for reuse{credits.required.length ? '; their credit is shown on screen and added to your caption' : ''}. Match broadcasts and agency news photos are not used: platforms detect them and mute, block or strike the video. For those, upload clips you have the rights to.
           </p>
         </div>
       )}
@@ -169,13 +169,26 @@ const DisplayIcon: React.FC<{ display: AeDisplay | 'auto' }> = ({ display }) => 
 // ==================================================================== footage search sheet
 export const FootageSheet: React.FC<{ initialQuery: string; orientation: 'portrait' | 'landscape' | 'square'; short: number; onPick: (m: AeMedia) => void; onClose: () => void }> = ({ initialQuery, orientation, short, onPick, onClose }) => {
   const [q, setQ] = useState(initialQuery);
-  const [kind, setKind] = useState<'video' | 'photo' | 'mine'>('video');
+  const [kind, setKind] = useState<'video' | 'photo' | 'mine'>('photo');
   const [items, setItems] = useState<AeMedia[] | null>(null);
   const [note, setNote] = useState('');
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [chosen, setChosen] = useState<AeMedia | null>(null);
+  const [uploading, setUploading] = useState<number | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const reqId = useRef(0);
+  const uploadOwn = async (files: FileList | null) => {
+    const f = files?.[0];
+    if (!f) return;
+    setUploading(0); setNote('');
+    try {
+      const a = await uploadMediaFile(f, setUploading);
+      if (a) onPick({ provider: 'library', id: a.id, kind: a.contentType.startsWith('image/') ? 'photo' : 'video', src: `asset:${a.id}`, thumb: '', preview: '', w: 0, h: 0, duration: 0, credit: a.name, creditUrl: '', pageUrl: '', license: 'Your upload', attribution: false });
+      else { setKind('mine'); void run(q, 'mine'); }
+    } catch (e) { setNote(e instanceof Error ? e.message : 'Upload failed.'); }
+    finally { setUploading(null); }
+  };
 
   const run = async (query: string, k: typeof kind, p = 1) => {
     const id = ++reqId.current;
@@ -196,7 +209,7 @@ export const FootageSheet: React.FC<{ initialQuery: string; orientation: 'portra
     } catch (e) { if (id === reqId.current) { setItems([]); setNote(e instanceof Error ? e.message : 'Search failed.'); } }
     finally { if (id === reqId.current) setLoading(false); }
   };
-  useEffect(() => { void run(initialQuery, 'video'); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+  useEffect(() => { void run(initialQuery, 'photo'); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
@@ -210,17 +223,17 @@ export const FootageSheet: React.FC<{ initialQuery: string; orientation: 'portra
     <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-6" role="dialog" aria-modal="true" aria-label="Choose footage" onClick={onClose}>
       <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl border border-white/10 bg-[#0d0f16] sm:rounded-3xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between gap-3 border-b border-white/[.07] px-4 py-3">
-          <div><p className="text-[15px] font-semibold text-white">Choose footage</p><p className="text-[11px] text-slate-500">Free-to-use videos & photos · <a href="https://www.pexels.com" target="_blank" rel="noreferrer" className="underline">Pexels</a> · <a href="https://pixabay.com" target="_blank" rel="noreferrer" className="underline">Pixabay</a></p></div>
+          <div><p className="text-[15px] font-semibold text-white">Choose a real photo or clip</p><p className="text-[11px] text-slate-500">Search a name, place or moment · <a href="https://commons.wikimedia.org" target="_blank" rel="noreferrer" className="underline">Wikimedia Commons</a> & Creative Commons</p></div>
           <button type="button" onClick={onClose} aria-label="Close" className="ui-icon-btn"><X className="h-4 w-4" /></button>
         </div>
         <div className="space-y-2.5 px-4 pt-3">
           <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (kind !== 'mine') void run(q, kind); }}>
             <div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-              <input value={q} onChange={(e) => setQ(e.target.value)} disabled={kind === 'mine'} placeholder="What should viewers see? e.g. football stadium crowd" className="ui-input !pl-9" enterKeyHint="search" /></div>
+              <input value={q} onChange={(e) => setQ(e.target.value)} disabled={kind === 'mine'} placeholder="e.g. Lionel Messi, World Cup trophy, Lagos at night" className="ui-input !pl-9" enterKeyHint="search" /></div>
             <button type="submit" disabled={kind === 'mine' || !q.trim()} className="ui-btn ui-btn-primary shrink-0">Search</button>
           </form>
           <div className="ui-seg w-full">
-            {([['video', 'Videos', Film], ['photo', 'Photos', ImageIcon], ['mine', 'My uploads', Upload]] as const).map(([k, l, I]) => (
+            {([['photo', 'Real photos', ImageIcon], ['video', 'Real clips', Film], ['mine', 'My uploads', Upload]] as const).map(([k, l, I]) => (
               <button key={k} type="button" aria-pressed={kind === k} onClick={() => { setKind(k); void run(q, k); }}><I className="h-3.5 w-3.5" />{l}</button>
             ))}
           </div>
@@ -232,7 +245,7 @@ export const FootageSheet: React.FC<{ initialQuery: string; orientation: 'portra
             </div>
             <div className="flex min-w-0 flex-1 flex-col">
               <p className="truncate text-[13px] font-semibold text-white">{chosen.provider === 'library' ? chosen.credit : `${chosen.kind === 'video' ? 'Video' : 'Photo'} by ${chosen.credit}`}</p>
-              <p className="text-[11.5px] text-slate-400">{PROVIDER[chosen.provider]} · {chosen.license}{chosen.attribution ? ' · credit required' : ''}</p>
+              <p className="text-[11.5px] text-slate-400">{PROVIDER[chosen.provider]} · {chosen.license}{chosen.attribution ? ' · credit shown on screen' : ''}</p>
               <div className="mt-auto flex gap-2 pt-2"><button type="button" onClick={() => onPick(chosen)} className="ui-btn ui-btn-signal ui-btn-sm"><Check />Use this</button><button type="button" onClick={() => setChosen(null)} className="ui-btn ui-btn-ghost ui-btn-sm">Back</button></div>
             </div>
           </div>
@@ -242,6 +255,13 @@ export const FootageSheet: React.FC<{ initialQuery: string; orientation: 'portra
             <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">{Array.from({ length: 8 }, (_, i) => <div key={i} className="aspect-[3/4] animate-pulse rounded-xl bg-white/[.04]" />)}</div>
           ) : (
             <>
+              {kind === 'mine' && (
+                <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-white/15 p-3">
+                  <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading !== null} className="ui-btn ui-btn-secondary ui-btn-sm">{uploading !== null ? <Loader2 className="animate-spin" /> : <Upload />}{uploading !== null ? `Uploading ${uploading}%` : 'Upload a photo or clip'}</button>
+                  <span className="text-[11.5px] text-slate-500">From your phone or computer. Use pictures and clips you own or have the rights to.</span>
+                  <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" className="hidden" onChange={(e) => { const f = e.target.files; void uploadOwn(f); e.target.value = ''; }} />
+                </div>
+              )}
               {note && <p className="mb-3 rounded-xl border border-white/[.07] bg-white/[.02] px-3 py-2 text-[12.5px] text-slate-300">{note}</p>}
               <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
                 {items.map((m) => (
@@ -281,27 +301,39 @@ const ActiveVisual: React.FC<{ v: AeVisual; plan: AePlan; out: number; playing: 
     if (playing && el.paused) void el.play().catch(() => undefined);
     if (!playing && !el.paused) el.pause();
   }, [out, playing, v.s, v.start]);
-  const media = !url ? null : v.media.kind === 'video'
-    ? <video ref={ref} src={url} muted playsInline autoPlay={playing} loop className="h-full w-full object-cover" />
-    : <img src={url} alt="" className="h-full w-full object-cover" style={{ transform: `scale(1.12) translateX(${(((out - v.s) / Math.max(0.5, v.e - v.s)) * 6 - 3) * (v.cue % 2 ? -1 : 1)}%)` }} />;
+  // Same rule as the render: a very different shape (landscape photo in a vertical video) is shown whole over a blurred fill.
+  const boxAspect = v.display === 'split' ? (vertical ? plan.width / (plan.height / 2) : (plan.width / 2) / plan.height) : plan.width / plan.height;
+  const mAspect = v.media.w > 0 && v.media.h > 0 ? v.media.w / v.media.h : 0;
+  const fit = (v.display === 'full' || v.display === 'flash' || v.display === 'split') && mAspect > 0 && Math.max(mAspect / boxAspect, boxAspect / mAspect) > 1.35;
+  const pan = { transform: `scale(1.12) translateX(${(((out - v.s) / Math.max(0.5, v.e - v.s)) * 6 - 3) * (v.cue % 2 ? -1 : 1)}%)` };
+  const one = !url ? null : v.media.kind === 'video'
+    ? <video ref={ref} src={url} muted playsInline autoPlay={playing} loop className={`h-full w-full ${fit ? 'object-contain' : 'object-cover'}`} />
+    : <img src={url} alt="" className={`h-full w-full ${fit ? 'object-contain' : 'object-cover'}`} style={fit ? undefined : pan} />;
+  const media = fit && url ? (
+    <div className="relative h-full w-full overflow-hidden bg-black">
+      {v.media.kind === 'photo' && <img src={url} alt="" aria-hidden className="absolute inset-0 h-full w-full scale-110 object-cover opacity-70 blur-xl brightness-75" />}
+      <div className="relative h-full w-full">{one}</div>
+    </div>
+  ) : one;
+  const credit = v.media.attribution ? <span className="absolute bottom-[1.2cqw] right-[1.2cqw] max-w-[90%] truncate text-[2.2cqw] font-bold text-white/90 [text-shadow:0_0.2cqw_0.5cqw_#000]">{v.media.kind === 'video' ? 'Video' : 'Photo'}: {v.media.credit} · {v.media.license}</span> : null;
   const accent = plan.settings.accent;
   const label = v.label && v.display !== 'flash' ? (
     <span className="max-w-[86%] text-center px-[2.2cqw] py-[0.9cqw] font-extrabold leading-tight text-[#111]" style={{ background: accent, fontSize: `${capScale * 0.9}cqw` }}>{v.label}</span>
   ) : null;
   const frame = 'overflow-hidden border-white shadow-[0_1.5cqw_4cqw_rgba(0,0,0,.55)]';
   if (v.display === 'full' || v.display === 'flash') {
-    return <><div className="absolute inset-0">{media}</div>{label && <div className="absolute inset-x-0 top-[16%] flex -translate-y-1/2 justify-center">{label}</div>}</>;
+    return <><div className="absolute inset-0">{media}{credit && <span className="absolute right-[1.2cqw] top-[7.5%] max-w-[80%] truncate text-[2.2cqw] font-bold text-white/90 [text-shadow:0_0.2cqw_0.5cqw_#000]">{v.media.kind === 'video' ? 'Video' : 'Photo'}: {v.media.credit} · {v.media.license}</span>}</div>{label && <div className="absolute inset-x-0 top-[16%] flex -translate-y-1/2 justify-center">{label}</div>}</>;
   }
   if (v.display === 'split') {
     return vertical
-      ? <><div className="absolute inset-x-0 top-0 h-1/2 overflow-hidden">{media}</div>{label && <div className="absolute inset-x-0 top-1/2 flex -translate-y-1/2 justify-center">{label}</div>}</>
-      : <><div className="absolute inset-y-0 left-0 w-1/2 overflow-hidden">{media}</div>{label && <div className="absolute bottom-[14%] left-0 flex w-1/2 justify-center">{label}</div>}</>;
+      ? <><div className="absolute inset-x-0 top-0 h-1/2 overflow-hidden">{media}{credit}</div>{label && <div className="absolute inset-x-0 top-1/2 flex -translate-y-1/2 justify-center">{label}</div>}</>
+      : <><div className="absolute inset-y-0 left-0 w-1/2 overflow-hidden">{media}{credit}</div>{label && <div className="absolute bottom-[14%] left-0 flex w-1/2 justify-center">{label}</div>}</>;
   }
   if (v.display === 'card') {
     const pos = vertical ? { left: '8%', top: '11%', width: '84%', aspectRatio: '4 / 3' } : { left: '6%', top: '12%', width: '46%', aspectRatio: `1 / 0.66` };
     return (
       <div className="absolute" style={pos}>
-        <div className={`h-full w-full border-[1.2cqw] ${frame}`} style={{ transform: `rotate(${v.cue % 2 ? 2.2 : -2.2}deg)` }}>{media}</div>
+        <div className={`relative h-full w-full border-[1.2cqw] ${frame}`} style={{ transform: `rotate(${v.cue % 2 ? 2.2 : -2.2}deg)` }}>{media}{credit}</div>
         {label && <div className="absolute inset-x-0 -bottom-[3.5cqw] flex translate-y-full justify-center">{label}</div>}
       </div>
     );
@@ -309,7 +341,7 @@ const ActiveVisual: React.FC<{ v: AeVisual; plan: AePlan; out: number; playing: 
   const pos = vertical ? { right: '5%', top: '10%', width: '42%', aspectRatio: '1 / 1.3' } : { right: '4%', top: '6%', width: '30%', aspectRatio: '16 / 9' };
   return (
     <div className="absolute" style={pos}>
-      <div className={`h-full w-full border-[1.2cqw] ${frame}`}>{media}</div>
+      <div className={`relative h-full w-full border-[1.2cqw] ${frame}`}>{media}{credit}</div>
       {label && <div className="absolute inset-x-0 -bottom-[3.5cqw] flex translate-y-full justify-center">{label}</div>}
     </div>
   );

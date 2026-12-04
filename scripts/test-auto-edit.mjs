@@ -189,6 +189,18 @@ try {
     const refs = [...c.args[c.args.indexOf('-filter_complex') + 1].matchAll(/\[(\d+):v:0\]/g)].map((m) => Number(m[1]));
     assert.ok(refs.every((r) => r < inputs), `part ${pi}: overlay inputs line up`);
   }
+  // A landscape photo in a vertical frame is shown whole over a blurred fill, and CC footage carries an on-screen credit.
+  const landscape = { ...vPlan.visuals[0], display: 'full', media: { ...vPlan.visuals[0].media, kind: 'photo', w: 1600, h: 900, attribution: true, credit: 'Jane Doe', license: 'CC BY-SA 4.0' } };
+  const lPlan = { ...vPlan, visuals: [landscape] };
+  const lPart = lPlan.parts.findIndex((p) => landscape.s < p.f1 / 30 && landscape.e > p.f0 / 30);
+  const lCmd = AE.buildPartCommand(lPlan, lPart, 'x', { ass: '/tmp/x/p.ass', fontsDir: '/f', output: '/tmp/x/p.mov' });
+  assert.match(lCmd.args[lCmd.args.indexOf('-filter_complex') + 1], /boxblur/, 'blurred fill behind a landscape photo');
+  assert.match(lCmd.ass, /Style: Credit/); assert.match(lCmd.ass, /Photo: Jane Doe · CC BY-SA 4\.0/, 'credit on screen');
+  const pd = { ...lPlan, visuals: [{ ...landscape, media: { ...landscape.media, attribution: false, w: 720, h: 1280 } }] };
+  const pdCmd = AE.buildPartCommand(pd, lPart, 'x', { ass: '/tmp/x/p.ass', fontsDir: '/f', output: '/tmp/x/p.mov' });
+  assert.ok(!/boxblur/.test(pdCmd.args[pdCmd.args.indexOf('-filter_complex') + 1]) && !/Photo: /.test(pdCmd.ass), 'same-shape public-domain photo: full bleed, no credit');
+  assert.ok(AE.sanitizeMedia({ provider: 'wikimedia', src: 'https://upload.wikimedia.org/wikipedia/commons/a/ab/x.jpg', kind: 'photo' }), 'Wikimedia footage is allowed');
+
   // AI direction: visuals and corrections are validated against the transcript.
   const dir2 = AE.sanitizeDirection({ ...raw, niche: 'sports', visuals: [{ line: 1, phrase: 'biggest mistake', query: 'Lionel Messi!!! <script>', display: 'warp', kind: 'gif' }, { line: 1, phrase: 'not here', query: 'x' }], corrections: [{ from: 'costs', to: 'boosts' }, { from: 'absent', to: 'x' }, { from: 'two words', to: 'y' }] }, long);
   assert.equal(dir2.visuals.length, 1); assert.equal(dir2.visuals[0].display, 'auto'); assert.equal(dir2.visuals[0].kind, 'video'); assert.ok(!/[<>!]/.test(dir2.visuals[0].query));
@@ -256,6 +268,8 @@ try {
     const slots = ['full', 'split', 'card', 'pip', 'flash'];
     vert.visuals = slots.map((display, i) => ({ s: 0.4 + i * (D - 0.8) / 5, e: 0.4 + i * (D - 0.8) / 5 + (display === 'flash' ? 0.5 : 1.2), display, label: display === 'flash' ? '' : 'Title', media: m(`v${i}`, i % 2 ? 'video' : 'photo'), cue: i, start: 0 }))
       .filter((v) => v.e < D - 0.1);
+    // The full-screen slot uses a landscape photo, so it renders whole over a blurred fill.
+    vert.visuals = vert.visuals.map((v) => (v.display === 'full' ? { ...v, media: { ...v.media, w: 640, h: 480 } } : v));
     const resolve = (mm) => (mm.kind === 'photo' ? photo : clip);
     const vfiles = [];
     for (let i = 0; i < vert.parts.length; i++) {

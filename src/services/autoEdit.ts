@@ -26,10 +26,10 @@ export const DEFAULT_SETTINGS: AeSettings = {
   style: 'auto', broll: 'balanced', display: 'auto',
 };
 export interface AeMedia {
-  provider: 'pexels' | 'pixabay' | 'openverse' | 'library'; id: string; kind: 'video' | 'photo'; src: string; thumb: string; preview: string;
+  provider: 'wikimedia' | 'pexels' | 'pixabay' | 'openverse' | 'library'; id: string; kind: 'video' | 'photo'; src: string; thumb: string; preview: string;
   w: number; h: number; duration: number; credit: string; creditUrl: string; pageUrl: string; license: string; attribution: boolean;
 }
-export interface AeVisualCue { word: number; query: string; alt: string; label: string; display: AeDisplay | 'auto'; kind: 'video' | 'photo' | 'any'; media?: AeMedia | null; off?: boolean; user?: boolean }
+export interface AeVisualCue { word: number; query: string; alt: string; label: string; display: AeDisplay | 'auto'; kind: 'video' | 'photo' | 'any'; media?: AeMedia | null; off?: boolean; user?: boolean; named?: boolean }
 export interface AeVisual { s: number; e: number; display: AeDisplay; label: string; media: AeMedia; cue: number; start: number }
 export interface AeDirection {
   source: 'ai' | 'fallback'; message: string; summary: string; audience: string; tone: string; hookTitle: string; titleOptions: string[];
@@ -96,7 +96,7 @@ export const AutoEditApi = {
   jobs: () => api.get<{ jobs: AeJobSummary[] }>('/auto-edit/jobs'),
   cancel: (jobId: string) => api.post<{ ok: true }>('/auto-edit/cancel', { jobId }),
   stock: (q: string, kind: 'video' | 'photo', orientation: 'portrait' | 'landscape' | 'square', short: number, page = 1) =>
-    api.get<{ items: AeMedia[]; providers: string[]; note: string; available: { pexels: boolean; pixabay: boolean; openverse: boolean } }>(`/auto-edit/stock?q=${encodeURIComponent(q)}&kind=${kind}&orientation=${orientation}&short=${short}&page=${page}`),
+    api.get<{ items: AeMedia[]; providers: string[]; note: string; available: { pexels: boolean; pixabay: boolean; openverse: boolean; wikimedia: boolean } }>(`/auto-edit/stock?q=${encodeURIComponent(q)}&kind=${kind}&orientation=${orientation}&short=${short}&page=${page}`),
   preview: (plan: AePlan, startSec: number) => api.post<{ url: string; startSec: number; seconds: number }>('/auto-edit/preview', { plan: lean(plan), startSec }),
   repurpose: (body: { kind: 'blog' | 'thread' | 'newsletter'; transcript: string; title: string; message: string; language: string }) =>
     api.post<{ kind: string; title: string; metaDescription: string; slug: string; markdown: string }>('/auto-edit/repurpose', body),

@@ -4112,8 +4112,8 @@ const autoEditPlan: Handler = async ({ req, res, body }) => {
     const budgetMs = Math.max(3_000, 50_000 - (Date.now() - started));
     await fillVisualMedia(direction, { orientation: aeOrientation(size.width, size.height), wantShort: Math.min(size.width, size.height), cache: aeStockCache, budgetMs })
       .catch((e) => console.error('auto-edit footage search failed', e?.message));
-    const have = stockProviders();
-    if (!have.pexels && !have.pixabay) stockNote = 'Cutaways use free photos for now. Add a free PEXELS_API_KEY in Vercel to get real video footage.';
+    const missing = direction.visuals.filter((c) => !c.off && c.media === null).length;
+    if (missing) stockNote = `${missing} cutaway${missing === 1 ? '' : 's'} had no free-to-use footage. Open Footage to pick a photo or upload your own.`;
   }
   const plan = planAutoEdit({ jobId, assetId: asset.id, analysis, settings, direction, partSeconds: Number(body.partSeconds) > 0 ? Math.min(12, Math.max(2, Number(body.partSeconds))) : undefined });
   if (stockNote && !aiNote) aiNote = stockNote;
