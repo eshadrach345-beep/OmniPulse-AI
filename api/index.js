@@ -4032,13 +4032,13 @@ function planAutoEdit(input) {
 }
 function partSecondsFor(probe, out, withVisuals = false) {
   const sourceRate = probe.width * probe.height * Math.max(1, Math.min(120, probe.fps || 30));
-  const outputRate = out ? out.width * out.height * AE_FPS * 1.15 : 0;
+  const outputRate = out ? out.width * out.height * AE_FPS * 1.4 : 0;
   const pixelRate = Math.max(1, sourceRate, outputRate);
   const base = 1080 * 1920 * 30;
   const heavyCodec = /hevc|h265|vp9|av1|prores/i.test(probe.videoCodec || "") ? 0.75 : 1;
   const hdr = probe.hdr ? 0.7 : 1;
-  const visuals = withVisuals ? 0.8 : 1;
-  return r3(clamp2(9 * (base / pixelRate) * heavyCodec * hdr * visuals, 2.5, withVisuals ? 10 : 12));
+  const visuals = withVisuals ? 0.6 : 1;
+  return r3(clamp2(8 * (base / pixelRate) * heavyCodec * hdr * visuals, 2.5, withVisuals ? 7 : 10));
 }
 function planParts(plan, targetSeconds) {
   const target = Math.max(AE_FPS * 2, Math.round(targetSeconds * AE_FPS));
@@ -4187,14 +4187,22 @@ function captionLines(words2, vertical) {
   return lines;
 }
 var ev2 = (v) => Math.max(2, Math.round(v / 2) * 2);
+var AE_MEDIA_UA = "OmniPulse-AutoEdit/1.0 (https://omnipulseai.us.ci; support@omnipulseai.us.ci)";
 function visualBox(display, W, H) {
   const vertical = H > W * 1.1;
   if (display === "split") {
     return vertical ? { x: 0, y: 0, w: W, h: ev2(H / 2), frame: false, speaker: { x: 0, y: ev2(H * 0.16), w: W, h: H - ev2(H / 2), toX: 0, toY: ev2(H / 2) } } : { x: 0, y: 0, w: ev2(W / 2), h: H, frame: false, speaker: { x: ev2(W / 4), y: 0, w: W - ev2(W / 2), h: H, toX: ev2(W / 2), toY: 0 } };
   }
   if (display === "card") {
-    const w = ev2(vertical ? W * 0.84 : W * 0.46), h = ev2(w * (vertical ? 0.75 : 0.66));
-    return { x: vertical ? ev2((W - w) / 2) : ev2(W * 0.06), y: ev2(H * (vertical ? 0.11 : 0.12)), w, h, frame: true, speaker: null };
+    const w = ev2(vertical ? W * 0.84 : W * 0.46), h = ev2(vertical ? Math.min(w * 0.75, H * 0.4) : w * 0.66);
+    return {
+      x: vertical ? ev2((W - w) / 2) : ev2(W * 0.06),
+      y: ev2(H * (vertical ? 0.06 : 0.12)),
+      w,
+      h,
+      frame: true,
+      speaker: vertical ? { x: 0, y: ev2(H * 0.16), w: W, h: H - ev2(H / 2), toX: 0, toY: ev2(H / 2) } : null
+    };
   }
   if (display === "pip") {
     const w = ev2(vertical ? W * 0.42 : W * 0.3), h = ev2(vertical ? w * 1.3 : w * 0.5625);
@@ -4261,6 +4269,8 @@ function buildAss(plan, part) {
   if (plan.captions.length && style !== "off") {
     const hiColor = assColor(accent);
     const lines = captionLines(plan.captions, vertical);
+    const shifted = vertical ? (plan.visuals || []).filter((v) => v.display === "split" || v.display === "card") : [];
+    const seam = (t) => shifted.some((v) => t >= v.s - 0.05 && t < v.e) ? `{\\an5\\pos(${Math.round(W / 2)},${Math.round(H * 0.5)})}` : "";
     lines.forEach((line, li) => {
       const next = lines[li + 1];
       const lineEnd = Math.min(next ? Math.max(line[line.length - 1].e, Math.min(next[0].s, line[line.length - 1].e + 0.35)) : line[line.length - 1].e + 0.3, next ? next[0].s : Infinity);
@@ -4273,14 +4283,14 @@ function buildAss(plan, part) {
         return word;
       }).join(" ");
       if (style === "clean") {
-        add(3, line[0].s, lineEnd, "Cap", render(-1));
+        add(3, line[0].s, lineEnd, "Cap", seam(line[0].s) + render(-1));
         return;
       }
       line.forEach((w, k) => {
         const s = k === 0 ? line[0].s : w.s;
         const e = k === line.length - 1 ? lineEnd : line[k + 1].s;
         const pop = k === 0 && line[0].s >= from - 1e-6 ? "{\\fscx82\\fscy82\\t(0,110,\\fscx100\\fscy100)}" : "";
-        add(3, s, e, "Cap", pop + render(k));
+        add(3, s, e, "Cap", seam(s) + pop + render(k));
       });
     });
   }
@@ -4307,11 +4317,14 @@ function buildAss(plan, part) {
     const fresh = v.s >= from - 1e-6;
     let x = Math.round(W / 2), y = Math.round(H * 0.16);
     if (v.display === "split") {
-      if (vertical) y = b.h;
+      if (vertical) y = Math.round(H * 0.07);
       else {
         x = Math.round(b.w / 2);
         y = Math.round(H * 0.86);
       }
+    } else if (v.display === "card" && vertical) {
+      x = Math.round(b.x + b.w / 2);
+      y = Math.round(b.y + b.h - H * 0.01);
     } else if (v.display === "card" || v.display === "pip") {
       x = Math.round(b.x + b.w / 2);
       y = Math.round(b.y + b.h + H * 0.035);
@@ -4435,8 +4448,9 @@ function buildPartCommand(plan, partIndex, source, paths, opts = {}) {
     const full = v.e - v.s;
     const url = (opts.media || ((m) => m.src))(v.media);
     const input = clusters.length + j;
-    if (v.media.kind === "photo") args.push("-loop", "1", "-framerate", String(AE_FPS), "-t", n3(d + 0.3), "-i", url);
-    else args.push("-ss", n3(v.start + skip), "-t", n3(d + 0.5), "-i", url);
+    const ua = /^https?:/i.test(url) ? ["-user_agent", AE_MEDIA_UA] : [];
+    if (v.media.kind === "photo") args.push(...ua, "-loop", "1", "-framerate", String(AE_FPS), "-t", n3(d + 0.3), "-i", url);
+    else args.push(...ua, "-ss", n3(v.start + skip), "-t", n3(d + 0.5), "-i", url);
     const box = visualBox(v.display, W, H);
     const bw = box.frame ? ev2(box.w - Math.max(4, W * 0.024)) : box.w;
     const bh = box.frame ? ev2(box.h - Math.max(4, W * 0.024)) : box.h;
@@ -4637,19 +4651,19 @@ Return ONLY JSON with this shape:
 {"message":"the single core message the video passes, one sentence","summary":"2 sentences","audience":"who this is for","tone":"one of: educational, story, motivational, comedy, review, tutorial, vlog, promo, news, opinion",
 "hookTitle":"on-screen hook for the first 3 seconds, max 6 words, curiosity-driven, no emojis, no hashtags",
 "titleOptions":["3 platform titles, max 70 chars each"],
-"keyPoints":[{"line":5,"phrase":"exact words","label":"punchy on-screen callout, 2-4 words, e.g. 'Step 1: Hydrate' or '3x faster'"}],
+"keyPoints":[{"line":5,"phrase":"exact words","label":"on-screen fact, 2-5 words, e.g. 'Step 1: Hydrate', '3x faster', '8 Ballon d'Ors'"}],
 "emphasis":[{"line":3,"phrase":"one or two exact words worth punching in on"}],
 "suspense":{"startLine":8,"startPhrase":"exact words where tension starts","revealLine":10,"revealPhrase":"exact words of the payoff","teaser":"max 3 words like WAIT FOR IT"} or null,
 "retakes":[{"fromLine":4,"fromPhrase":"exact words","toLine":4,"toPhrase":"exact words","reason":"why this is a flubbed take that is repeated better later"}],
 "cta":"short closing call to action, max 5 words, or empty",
 "niche":"one of: sports, business, story, education, lifestyle, podcast, motivation, comedy",
-"visuals":[{"line":6,"phrase":"exact words where the cutaway starts","query":"2-6 English words: the real subject, by name when there is one","named":true,"alt":"generic real-life scene, no names","kind":"photo or video","display":"full, split, card, pip or flash","label":"optional 2-4 word title, or empty"}],
+"visuals":[{"line":6,"phrase":"exact words where the cutaway starts","query":"2-6 English words: the real subject, by name when there is one","named":true,"alt":"generic real-life scene, no names","kind":"photo or video","display":"full, split, card, pip or flash","label":"optional title with a concrete fact (number, name, place, year), or empty"}],
 "corrections":[{"from":"misheard word exactly as in the transcript","to":"the correct word"}],
 "publish":{"caption":"post caption, 1-3 sentences","hashtags":["5-8 tags without #"],"description":"YouTube-style description, 2-4 sentences","thumbnailText":"max 4 words","blogTitle":"title for a blog post based on this video","blogOutline":["4-6 section headings"]},
 "critique":{"hook":1-10,"clarity":1-10,"pacing":1-10,"notes":["2-4 specific, actionable notes for the creator's next take"]}}
-Visuals: about ${visualCount} cutaways of REAL photos or clips that show exactly what is being said: the person, team, place, object or event named, or a concrete thing, action or feeling. Never in the first 3 seconds. They are searched in Wikimedia Commons (real, freely licensed photos and clips of public figures, stadiums, cities, trophies, events) and stock libraries. When the line is about a specific real subject, "query" names it exactly and "named" is true, e.g. "Lionel Messi", "Lionel Messi World Cup trophy", "Camp Nou stadium", "FIFA World Cup Trophy", "Lagos Third Mainland Bridge". Otherwise "query" describes what a camera would see and "named" is false, e.g. "crowd cheering stadium night", "hands counting cash". "alt" is always a generic scene with no names, e.g. "soccer player free kick". Never ask for logos or crests. Use "photo" for people and named subjects (real photos are far more common than clips), "video" for actions and scenes. display: "full" covers the screen (default), "split" shows it while the speaker stays visible (good for explaining), "card" a framed photo pop, "pip" a small window (reactions), "flash" a half-second hit on a punchline.
+Visuals: about ${visualCount} cutaways of REAL photos or clips that show exactly what is being said: the person, team, place, object or event named, or a concrete thing, action or feeling. Never in the first 3 seconds. They are searched in Wikimedia Commons (real, freely licensed photos and clips of public figures, stadiums, cities, trophies, events) and stock libraries. When the line is about a specific real subject, "query" names it exactly and "named" is true, e.g. "Lionel Messi", "Lionel Messi World Cup trophy", "Camp Nou stadium", "FIFA World Cup Trophy", "Lagos Third Mainland Bridge". Otherwise "query" describes what a camera would see and "named" is false, e.g. "crowd cheering stadium night", "hands counting cash". "alt" is always a generic scene with no names, e.g. "soccer player free kick". Never ask for logos or crests. A visual "label" must state a fact a viewer learns (e.g. "8 Ballon d'Ors", "World Cup 2022", "672 club goals"); leave it empty rather than writing praise like "Mesmerizing play" or "Free-kick wow". Use "photo" for people and named subjects (real photos are far more common than clips), "video" for actions and scenes. display: "full" covers the screen (default), "split" shows it while the speaker stays visible (good for explaining), "card" a framed photo pop, "pip" a small window (reactions), "flash" a half-second hit on a punchline.
 Corrections: only words the speech-to-text clearly misheard (names, places, brands, jargon), when the context makes the right word certain, e.g. {"from":"Mercy","to":"Messi"} in a video about football. Single words only. Otherwise an empty list.
-Rules: keyPoints max 5 and only for genuinely distinct points; a callout label must say the point itself in the fewest words (lead with the number or verb, no filler like "the importance of", never a copied sentence, never repeat the spoken caption); emphasis max 10 (numbers, strong claims, punchlines); suspense only if the video truly builds to a payoff (start 2-6 seconds before the reveal), otherwise null; retakes only when a sentence is clearly restarted or repeated because of a mistake, and only remove the worse earlier attempt; never remove more than a few lines in total.
+Rules: keyPoints max 5 and only for genuinely distinct points; a callout label must say the point itself as a fact in the fewest words (lead with the number, name or verb; no praise words like "amazing", "wow", "brilliance", "mesmerizing"; no filler like "the importance of"; never a copied sentence); skip a point rather than write a vague label; emphasis max 10 (numbers, strong claims, punchlines); suspense only if the video truly builds to a payoff (start 2-6 seconds before the reveal), otherwise null; retakes only when a sentence is clearly restarted or repeated because of a mistake, and only remove the worse earlier attempt; never remove more than a few lines in total.
 
 Transcript:
 ${body}`;
@@ -4768,7 +4782,7 @@ function sanitizeMedia(raw) {
   const src = text(raw.src, 600);
   if (provider === "library") {
     if (!/^asset:[A-Za-z0-9_-]{4,80}$/.test(src)) return null;
-  } else if (!isAllowedMediaUrl(src)) return null;
+  } else if (!isAllowedMediaUrl(src) && !/^pin:autoedit\/[A-Za-z0-9_-]+\/[a-f0-9]{24}\/media-[a-z0-9-]{6,80}\.(jpg|png|webp|webm|mp4)$/.test(src)) return null;
   return {
     provider,
     id: text(raw.id, 80),
@@ -5500,6 +5514,8 @@ async function openversePhotos(q, o, perPage, page) {
   return (Array.isArray(d?.results) ? d.results : []).map((r) => {
     const src = String(r.url || "");
     if (!isAllowedMediaUrl(src) || !/\.(jpe?g|png|webp)(\?|$)/i.test(src)) return null;
+    const about = [r.title, ...Array.isArray(r.tags) ? r.tags.map((t) => t?.name) : []].filter(Boolean).join(" ");
+    if (NOT_FOOTAGE.test(String(r.title || "")) || !relevant(q, about)) return null;
     const lic = String(r.license || "").toLowerCase();
     const label = lic === "cc0" ? "CC0 (public domain)" : lic === "pdm" ? "Public domain" : `${lic === "by-sa" ? "CC BY-SA" : "CC BY"} ${r.license_version || ""}`.trim();
     return {
@@ -5520,8 +5536,21 @@ async function openversePhotos(q, o, perPage, page) {
     };
   }).filter(Boolean);
 }
+var STOP2 = /* @__PURE__ */ new Set(["the", "and", "with", "for", "from", "into", "onto", "over", "his", "her", "their", "its", "this", "that", "a", "an", "of", "in", "on", "at", "to", "by", "up", "out", "very", "most", "best", "great", "amazing", "moment", "scene", "shot", "photo", "video", "clip", "footage", "image", "picture"]);
+var fold = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+function relevance(query, haystack) {
+  const words2 = query.split(/\s+/).filter(Boolean);
+  const hay = ` ${fold(haystack).replace(/[^a-z0-9]+/g, " ")} `;
+  const names = words2.filter((w) => new RegExp("^\\p{Lu}", "u").test(w) && w.length > 1).map(fold);
+  const rest = words2.filter((w) => !new RegExp("^\\p{Lu}", "u").test(w)).map(fold).filter((w) => w.length > 2 && !STOP2.has(w));
+  const has = (w) => hay.includes(` ${w} `) || hay.includes(` ${w.replace(/s$/, "")} `) || hay.includes(` ${w}s `);
+  if (names.some((n) => !has(n.replace(/[^a-z0-9]/g, "")))) return 0;
+  if (!rest.length) return names.length ? 1 : 0;
+  return rest.filter(has).length / rest.length;
+}
+var relevant = (query, hay) => relevance(query, hay) >= 0.5;
 var stripHtml = (v) => String(v || "").replace(/<[^>]*>/g, " ").replace(/&[a-z#0-9]+;/gi, " ").replace(/\s+/g, " ").trim();
-var NOT_FOOTAGE = /logo|crest|badge|emblem|coat of arms|flag of|map of|locator|signature|icon|diagram|chart|graph|svg|kit\b|uniform template|autograph/i;
+var NOT_FOOTAGE = /logo|crest|badge|emblem|coat of arms|flag of|map of|locator|signature|icon|diagram|chart|graph|svg|kit\b|uniform template|autograph|screenshot|screen shot|youtube|tweet|comment section|user interface|\bui\b|stamp|coin|banknote|poster|cover art|album/i;
 async function commonsSearch(q, kind, perPage, page) {
   const filter = kind === "photo" ? "filetype:bitmap" : "filetype:video";
   const params = new URLSearchParams({
@@ -5536,7 +5565,7 @@ async function commonsSearch(q, kind, perPage, page) {
     prop: "imageinfo",
     iiprop: "url|size|mime|extmetadata",
     iiurlwidth: kind === "photo" ? "1280" : "640",
-    iiextmetadatafilter: "LicenseShortName|Artist|Credit|AttributionRequired",
+    iiextmetadatafilter: "LicenseShortName|Artist|Credit|AttributionRequired|ImageDescription|ObjectName|Categories",
     origin: "*"
   });
   const d = await getJson(`https://commons.wikimedia.org/w/api.php?${params}`, {}, 8e3);
@@ -5549,7 +5578,9 @@ async function commonsSearch(q, kind, perPage, page) {
     const mime = String(ii.mime || "");
     if (kind === "photo" && !/^image\/(jpeg|png|webp)$/.test(mime)) continue;
     if (kind === "video" && !/^video\/webm$/.test(mime)) continue;
-    if (kind === "video" && Number(ii.size) > 300 * 1024 ** 2) continue;
+    if (kind === "video" && (Number(ii.size) > 300 * 1024 ** 2 || !(Number(ii.width) > 0) || !(Number(ii.duration) >= 2))) continue;
+    const about = [title.replace(/^File:/, "").replace(/\.[a-z0-9]+$/i, ""), stripHtml(ii.extmetadata?.ObjectName?.value), stripHtml(ii.extmetadata?.ImageDescription?.value).slice(0, 600), stripHtml(ii.extmetadata?.Categories?.value)].join(" ");
+    if (!relevant(q, about)) continue;
     if (kind === "photo" && (Number(ii.width) < 640 || Number(ii.height) < 480)) continue;
     const lic = stripHtml(ii.extmetadata?.LicenseShortName?.value);
     const pd = /public domain|^pd\b|^pd-|cc0|no restrictions/i.test(lic);
@@ -5636,8 +5667,13 @@ async function fillVisualMedia(direction, opts) {
     const order = [];
     const q = cue.query, alt = cue.alt;
     if (named) {
+      const names = Array.from(q.match(new RegExp("\\p{Lu}[\\p{L}'.-]*(?:\\s+\\p{Lu}[\\p{L}'.-]*)*", "gu")) ?? []);
+      const name = names.sort((a, b) => b.length - a.length)[0] || "";
       if (cue.kind !== "photo") order.push([q, "video", ["wikimedia"]]);
       order.push([q, "photo", ["wikimedia", "openverse"]]);
+      if (name && name !== q) order.push([name, "photo", ["wikimedia", "openverse"]]);
+      const person = name.split(/\s+/).slice(0, 2).join(" ");
+      if (person && person !== name && person !== q) order.push([person, "photo", ["wikimedia", "openverse"]]);
       if (alt && stockOk && cue.kind !== "photo") order.push([alt, "video", ["pexels", "pixabay"]]);
       if (alt) order.push([alt, "photo", ["wikimedia", "openverse", "pexels", "pixabay"]]);
     } else {
@@ -9500,8 +9536,8 @@ async function stageRender(row, user, ep) {
       const visualForMatch = String(scene.visualPrompt || "").replace(/^CAST IDENTITY LOCK \(do not redesign\):[\s\S]*?named character\.\s*/i, "");
       const sceneText = [visualForMatch, ...(scene.lines || []).map((l) => l.speaker)].join(" ").toLowerCase();
       const cast = Array.isArray(ep.storyboard_json?.characters) ? ep.storyboard_json.characters : [];
-      const relevant = cast.filter((c) => c.referenceImageUrl && /^https:\/\//i.test(c.referenceImageUrl) && (sceneText.includes(String(c.name || "").toLowerCase()) || (scene.lines || []).some((l) => String(l.speaker || "").toLowerCase() === String(c.name || "").toLowerCase())));
-      const characterRefs = (relevant.length ? relevant : cast.filter((c) => c.referenceImageUrl && /^https:\/\//i.test(c.referenceImageUrl)).slice(0, 2)).slice(0, projectReferences.locationPlateUrl ? 3 : 4).map((c) => ({ name: str(c.name, 30), url: String(c.referenceImageUrl), description: str(c.description, 220), kind: "character" }));
+      const relevant2 = cast.filter((c) => c.referenceImageUrl && /^https:\/\//i.test(c.referenceImageUrl) && (sceneText.includes(String(c.name || "").toLowerCase()) || (scene.lines || []).some((l) => String(l.speaker || "").toLowerCase() === String(c.name || "").toLowerCase())));
+      const characterRefs = (relevant2.length ? relevant2 : cast.filter((c) => c.referenceImageUrl && /^https:\/\//i.test(c.referenceImageUrl)).slice(0, 2)).slice(0, projectReferences.locationPlateUrl ? 3 : 4).map((c) => ({ name: str(c.name, 30), url: String(c.referenceImageUrl), description: str(c.description, 220), kind: "character" }));
       const locationRef = /^https:\/\//i.test(String(projectReferences.locationPlateUrl || "")) ? [{ name: "the permanent location plate (room layout, furniture and props)", url: String(projectReferences.locationPlateUrl), kind: "location" }] : [];
       const isCommercial = String(ep.brief?.format || "") === "commercial";
       const currentLocation = str(scene.location, 260);
@@ -9512,7 +9548,7 @@ async function stageRender(row, user, ep) {
         if (!cachedKeyframeUrl && !p.keyframePathname && lookupEnv("FAL_KEY") && process.env.ENABLE_SCENE_KEYFRAMES === "true") {
           const keyframeReference = chooseSceneKeyframeReference(selected);
           if (keyframeReference) {
-            const characterDetails = (relevant.length ? relevant : cast.filter((c) => c.referenceImageUrl && /^https:\/\//i.test(c.referenceImageUrl)).slice(0, 2)).map((c) => ({ name: str(c.name, 30), description: str(c.description, 220) }));
+            const characterDetails = (relevant2.length ? relevant2 : cast.filter((c) => c.referenceImageUrl && /^https:\/\//i.test(c.referenceImageUrl)).slice(0, 2)).map((c) => ({ name: str(c.name, 30), description: str(c.description, 220) }));
             const propDetails = (Array.isArray(ep.storyboard_json?.keyProps) ? ep.storyboard_json.keyProps : []).map((prop) => ({ name: str(prop?.name, 60), description: str(prop?.description, 180) }));
             await rateLimit(`scene-keyframe:${row.id}`, 40, 3600);
             const keyframePrompt = buildSceneKeyframePrompt({
@@ -10680,10 +10716,41 @@ async function aeMediaResolver(plan, userId) {
   const urls = /* @__PURE__ */ new Map();
   if (ids.length) {
     const rows = await sql()`SELECT id, pathname FROM media_assets WHERE user_id = ${userId} AND id = ANY(${ids})`;
-    for (const r of rows) urls.set(String(r.id), await aeSigned(String(r.pathname), 30));
+    for (const r of rows) urls.set(`asset:${r.id}`, await aeSigned(String(r.pathname), 30));
   }
-  const visuals = (plan.visuals || []).filter((v) => v.media.provider !== "library" || urls.has(v.media.src.slice(6)));
-  return { plan: { ...plan, visuals }, media: (m) => m.provider === "library" ? urls.get(m.src.slice(6)) || "" : m.src };
+  for (const v of plan.visuals || []) {
+    const src = v.media.src;
+    if (src.startsWith("pin:") && src.slice(4).startsWith(`autoedit/${userId}/`) && !urls.has(src)) urls.set(src, await aeSigned(src.slice(4), 30));
+  }
+  const visuals = (plan.visuals || []).filter((v) => !/^(asset|pin):/.test(v.media.src) || urls.has(v.media.src));
+  return { plan: { ...plan, visuals }, media: (m) => urls.get(m.src) || m.src };
+}
+async function aePinMedia(plan, userId, budgetMs = 25e3) {
+  const deadline = Date.now() + budgetMs;
+  const todo = [...new Map((plan.visuals || []).filter((v) => (v.media.provider === "wikimedia" || v.media.provider === "openverse") && /^https:/.test(v.media.src)).map((v) => [v.media.src, v.media])).values()];
+  const pinned = /* @__PURE__ */ new Map();
+  const one = async (m) => {
+    if (Date.now() > deadline) return;
+    try {
+      const r = await fetch(m.src, { headers: { "User-Agent": AE_MEDIA_UA }, signal: AbortSignal.timeout(Math.max(2e3, Math.min(15e3, deadline - Date.now()))) });
+      if (!r.ok) {
+        console.warn("auto-edit pin refused", r.status, m.src.slice(0, 120));
+        return;
+      }
+      const type = String(r.headers.get("content-type") || "");
+      const ext = m.kind === "video" ? /mp4/.test(type) ? "mp4" : "webm" : /png/.test(type) ? "png" : /webp/.test(type) ? "webp" : "jpg";
+      const body = Buffer.from(await r.arrayBuffer());
+      if (body.length > 80 * 1024 ** 2) return;
+      const path = `${aePrefix(userId, plan.jobId)}media-${crypto4.createHash("sha256").update(m.src).digest("hex").slice(0, 24)}.${ext}`;
+      await put(path, body, { access: "private", token: process.env.BLOB_READ_WRITE_TOKEN, contentType: type || (m.kind === "video" ? "video/webm" : "image/jpeg"), addRandomSuffix: false, allowOverwrite: true });
+      pinned.set(m.src, `pin:${path}`);
+    } catch (e) {
+      console.warn("auto-edit pin failed", e?.message, m.src.slice(0, 120));
+    }
+  };
+  for (let i = 0; i < todo.length; i += 4) await Promise.all(todo.slice(i, i + 4).map(one));
+  if (!pinned.size) return plan;
+  return { ...plan, visuals: plan.visuals.map((v) => pinned.has(v.media.src) ? { ...v, media: { ...v.media, src: pinned.get(v.media.src) } } : v) };
 }
 async function aeJoin(job) {
   const q = sql();
@@ -10705,7 +10772,8 @@ async function aeJoin(job) {
     await sql()`INSERT INTO media_assets (id, user_id, pathname, blob_url, original_name, content_type, size_bytes) VALUES (${id}, ${job.user_id}, ${blob.pathname}, ${blob.url}, ${name}, 'video/mp4', ${stat.size})`;
     const frames = parts.length ? parts[parts.length - 1].f1 : 0;
     await finishJob(q, job.id, { asset: { id, name, contentType: "video/mp4", size: stat.size, createdAt: (/* @__PURE__ */ new Date()).toISOString() }, pathname: blob.pathname, duration: frames / 30 });
-    await del([...paths, `${aePrefix(job.user_id, job.id)}speech.mp3`, `${aePrefix(job.user_id, job.id)}preview.mp4`]).catch((e) => console.error("auto-edit cleanup", e?.message));
+    const pins = (job.plan?.visuals || []).map((v) => String(v?.media?.src || "")).filter((src) => src.startsWith(`pin:${aePrefix(job.user_id, job.id)}`)).map((src) => src.slice(4));
+    await del([...paths, ...new Set(pins), `${aePrefix(job.user_id, job.id)}speech.mp3`, `${aePrefix(job.user_id, job.id)}preview.mp4`]).catch((e) => console.error("auto-edit cleanup", e?.message));
   } catch (error) {
     console.error("auto-edit join failed", String(error?.message || "").slice(0, 600));
     await failJob(q, job.id, "Joining the parts into one video failed. Press Render again.");
@@ -10783,6 +10851,10 @@ var autoEditRenderStart = async ({ req, res, body }) => {
     return;
   }
   const title = str(body.title, 120) || String(asset.original_name || "Auto-Edit").replace(/\.[a-z0-9]{2,5}$/i, "");
+  plan = await aePinMedia(plan, row.id).catch((e) => {
+    console.error("auto-edit pin", e?.message);
+    return plan;
+  });
   const started = await startRender(q, { id: job.id, userId: row.id, plan, title, parts: plan.parts });
   if (!started) throw new HttpError(409, "This edit is being joined right now. Wait a moment and refresh.", "AE_BUSY");
   json(res, 200, { ok: true, jobId: job.id });
@@ -10852,7 +10924,7 @@ var autoEditPreview = async ({ req, res, body }) => {
   }
   const { url } = await aeAsset(row, plan.assetId);
   const startFrame = Math.max(0, Math.min(plan.frames - 1, Math.round((Number(body.startSec) || 0) * 30)));
-  const resolved = await aeMediaResolver(plan, row.id);
+  const resolved = await aeMediaResolver(await aePinMedia(plan, row.id, 12e3).catch(() => plan), row.id);
   const small = withSinglePart(scalePlan(resolved.plan, 480), startFrame, Math.min(plan.frames, startFrame + 8 * 30));
   const fs = await import("node:fs/promises");
   const { createReadStream } = await import("node:fs");

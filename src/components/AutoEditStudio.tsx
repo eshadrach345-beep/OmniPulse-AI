@@ -9,7 +9,7 @@ import {
   AeAnalysis, AeDirection, AeJobSummary, AePlan, AeSettings, AnalyzeResult, AutoEditApi, CREATOR_STYLES, DEFAULT_SETTINGS, FinishResult, FPS, RenderProgress,
   captionLines, fmtTime, followRender, segmentTable,
 } from '../services/autoEdit';
-import { StylePicker, VisualLayer, VisualsPanel, creditsFor, outToSource, speakerShift } from './autoEditVisuals';
+import { StylePicker, VisualLayer, VisualsPanel, creditsFor, outToSource, speakerLowered, speakerShift } from './autoEditVisuals';
 import { GeneratedVideo, PlatformId, SocialAccount } from '../types';
 
 type Stage = 'pick' | 'working' | 'review' | 'rendering' | 'done';
@@ -917,7 +917,7 @@ const EditPreview: React.FC<{ videoRef: React.MutableRefObject<HTMLVideoElement 
             <div key={i} className="absolute inset-x-0 bottom-[14%] flex justify-center"><span className="px-[2.6cqw] py-[1.2cqw] font-extrabold text-[#111]" style={{ background: accent, fontSize: `${capScale * 0.83}cqw` }}>{o.text}</span></div>
           ))}
           {line && (
-            <div className="absolute inset-x-[4%] flex flex-wrap justify-center gap-x-[2.6cqw] text-center" style={{ bottom: vertical ? '27%' : '9%' }}>
+            <div className="absolute inset-x-[4%] flex flex-wrap justify-center gap-x-[2.6cqw] text-center" style={speakerLowered(plan, out) ? { top: '50%', transform: 'translateY(-50%)' } : { bottom: vertical ? '27%' : '9%' }}>
               {line.map((w, k) => {
                 const active = out >= w.s && (k === line.length - 1 || out < line[k + 1].s);
                 const pop = plan.settings.captions === 'pop';

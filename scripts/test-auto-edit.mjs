@@ -201,6 +201,19 @@ try {
   assert.ok(!/boxblur/.test(pdCmd.args[pdCmd.args.indexOf('-filter_complex') + 1]) && !/Photo: /.test(pdCmd.ass), 'same-shape public-domain photo: full bleed, no credit');
   assert.ok(AE.sanitizeMedia({ provider: 'wikimedia', src: 'https://upload.wikimedia.org/wikipedia/commons/a/ab/x.jpg', kind: 'photo' }), 'Wikimedia footage is allowed');
 
+  // Speaker moves down for split and (vertical) card, captions go to the seam meanwhile; archive downloads identify us.
+  const cardV = { ...vPlan.visuals[0], display: 'card' };
+  const cPlan = { ...vPlan, visuals: [cardV] };
+  const cPart = cPlan.parts.findIndex((p) => cardV.s < p.f1 / 30 && cardV.e > p.f0 / 30);
+  const cCmd = AE.buildPartCommand(cPlan, cPart, 'x', { ass: '/tmp/x/p.ass', fontsDir: '/f', output: '/tmp/x/p.mov' });
+  assert.match(cCmd.args[cCmd.args.indexOf('-filter_complex') + 1], /crop=\d+:\d+:0:\d+\[sp0\]/, 'card: the speaker moves to the lower half');
+  assert.ok(cCmd.args.includes('-user_agent'), 'footage downloads send an identifying User-Agent');
+  const seamY = Math.round(cPlan.height * 0.5);
+  if (cPlan.captions.some((c) => c.s >= cardV.s && c.s < cardV.e)) assert.ok(cCmd.ass.includes(`\\an5\\pos(${Math.round(cPlan.width / 2)},${seamY})`), 'captions sit on the seam while the face is lower');
+  const pinSrc = `pin:autoedit/usr_1/${'a'.repeat(24)}/media-${'b'.repeat(24)}.jpg`;
+  assert.ok(AE.sanitizeMedia({ provider: 'wikimedia', kind: 'photo', src: pinSrc }), 'a pinned copy in the job folder is accepted');
+  assert.equal(AE.sanitizeMedia({ provider: 'wikimedia', kind: 'photo', src: 'pin:../../etc/passwd' }), null);
+
   // AI direction: visuals and corrections are validated against the transcript.
   const dir2 = AE.sanitizeDirection({ ...raw, niche: 'sports', visuals: [{ line: 1, phrase: 'biggest mistake', query: 'Lionel Messi!!! <script>', display: 'warp', kind: 'gif' }, { line: 1, phrase: 'not here', query: 'x' }], corrections: [{ from: 'costs', to: 'boosts' }, { from: 'absent', to: 'x' }, { from: 'two words', to: 'y' }] }, long);
   assert.equal(dir2.visuals.length, 1); assert.equal(dir2.visuals[0].display, 'auto'); assert.equal(dir2.visuals[0].kind, 'video'); assert.ok(!/[<>!]/.test(dir2.visuals[0].query));
