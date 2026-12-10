@@ -302,6 +302,7 @@ def head(title, desc, path, extra_ld, og_type='article'):
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;800&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>{CSS}</style>
 {ld}
+<script defer src="/_vercel/insights/script.js"></script>
 </head>
 <body>
 <header class="top"><div class="bar">
