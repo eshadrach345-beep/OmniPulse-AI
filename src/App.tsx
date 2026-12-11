@@ -18,6 +18,7 @@ import { AppShell, TabId } from './components/AppShell';
 import { AccountsBar } from './components/AccountsBar';
 import { AutoEditStudio } from './components/AutoEditStudio';
 import { IdeaLab } from './components/IdeaLab';
+import { BlogWriter } from './components/BlogWriter';
 import { TimelineLauncher, LibraryAsset } from './components/TimelineLauncher';
 import { AdMakerStudio } from './components/AdMakerStudio';
 import { DashboardOverview } from './components/DashboardOverview';
@@ -53,10 +54,12 @@ function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange
   const [activeTab, setActiveTab] = useState<TabId>(() => {
     // Deep links such as /#auto-edit open straight onto a tool.
     const fromHash = window.location.hash.replace(/^#\/?/, '') as TabId;
-    return (['auto-edit', 'ideas', 'video-studio', 'series', 'ad-studio', 'creator-studio', 'library', 'trends-hashtags', 'ab-testing', 'scheduler', 'accounts', 'analytics', 'support'] as TabId[]).includes(fromHash) ? fromHash : 'dashboard';
+    return (['auto-edit', 'ideas', 'blog-writer', 'video-studio', 'series', 'ad-studio', 'creator-studio', 'library', 'trends-hashtags', 'ab-testing', 'scheduler', 'accounts', 'analytics', 'support'] as TabId[]).includes(fromHash) ? fromHash : 'dashboard';
   });
   // Footage chosen elsewhere (library, dashboard) that Auto-Edit should open with.
   const [autoEditAssetId, setAutoEditAssetId] = useState<string | null>(null);
+  // Topic sent from the Idea Lab to the Blog Writer.
+  const [blogSeed, setBlogSeed] = useState<{ topic: string; keyword: string; at: number } | null>(null);
 
   // Set when the dashboard asks the Series tab to open one project on its next part.
   const [seriesFocus, setSeriesFocus] = useState<string | null>(null);
@@ -680,9 +683,14 @@ function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange
           </div>
         )}
 
+        {activeTab === 'blog-writer' && (
+          <BlogWriter nicheName={activeNiche.name} seed={blogSeed} onMakeVideo={(prompt) => requestCreateVideo(prompt)} />
+        )}
+
         {activeTab === 'ideas' && (
           <IdeaLab
             nicheName={activeNiche.name}
+            onWriteBlog={(topic, keyword) => { setBlogSeed({ topic, keyword, at: Date.now() }); setActiveTab('blog-writer'); }}
             onMakeVideo={(prompt) => requestCreateVideo(prompt)}
             onDraftPost={(title, caption, hashtags) => {
               const post: ScheduledPost = { id: `post-idea-${Date.now()}`, title, caption, hashtags, platforms: accounts.filter((a) => a.connected).map((a) => a.id), mediaType: 'video', scheduledTime: new Date(Date.now() + 24 * 3600_000).toISOString(), status: 'draft', autoPeakOptimized: true };

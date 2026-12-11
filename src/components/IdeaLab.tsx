@@ -21,9 +21,10 @@ interface Props {
   onDraftPost: (title: string, caption: string, hashtags: string[]) => void;
   onOpenTrends: () => void;
   onAutoEdit: () => void;
+  onWriteBlog?: (topic: string, keyword: string) => void;
 }
 
-export const IdeaLab: React.FC<Props> = ({ nicheName, onMakeVideo, onDraftPost, onOpenTrends, onAutoEdit }) => {
+export const IdeaLab: React.FC<Props> = ({ nicheName, onMakeVideo, onDraftPost, onOpenTrends, onAutoEdit, onWriteBlog }) => {
   const saved = (() => { try { return JSON.parse(localStorage.getItem(STORE) || 'null'); } catch { return null; } })();
   const [audience, setAudience] = useState<Audience>(saved?.audience || 'creator');
   const [topic, setTopic] = useState<string>(saved?.topic || nicheName || '');
@@ -121,6 +122,7 @@ export const IdeaLab: React.FC<Props> = ({ nicheName, onMakeVideo, onDraftPost, 
                 )}
                 {idea.keywords.length > 0 && <div className="mt-3 flex flex-wrap gap-1">{idea.keywords.map((k) => <span key={k} className="rounded-md bg-white/[.05] px-1.5 py-0.5 text-[11px] text-slate-400">{audience === 'blogger' ? k : `#${k.replace(/\s+/g, '')}`}</span>)}</div>}
                 <div className="mt-auto flex flex-wrap gap-1.5 pt-4">
+                  {audience === 'blogger' && onWriteBlog && <button type="button" onClick={() => onWriteBlog(idea.title, idea.keywords[0] || '')} className="ui-btn ui-btn-primary ui-btn-sm"><Wand2 />Write this article</button>}
                   {audience !== 'blogger' && <button type="button" onClick={() => onMakeVideo(`${idea.title}. Hook: ${idea.hook}. ${idea.angle} Beats: ${idea.outline.join('; ')}`)} className="ui-btn ui-btn-primary ui-btn-sm"><Wand2 />Make with AI</button>}
                   <button type="button" onClick={() => onDraftPost(idea.title, `${idea.hook}\n\n${idea.angle}`, idea.keywords.slice(0, 5).map((k) => `#${k.replace(/\s+/g, '')}`))} className="ui-btn ui-btn-secondary ui-btn-sm">Save as draft post</button>
                   <button type="button" onClick={() => copy(idea)} className="ui-btn ui-btn-ghost ui-btn-sm">{copied === idea.title ? <Check /> : <Copy />}{copied === idea.title ? 'Copied' : 'Copy brief'}</button>

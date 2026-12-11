@@ -242,6 +242,19 @@ export function ensureSchema(): Promise<void> {
         items JSONB NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now()
       )`;
+      await q`CREATE TABLE IF NOT EXISTS blog_posts (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        slug TEXT NOT NULL DEFAULT '',
+        keyword TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'draft',
+        markdown TEXT NOT NULL DEFAULT '',
+        meta JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`;
+      await q`CREATE INDEX IF NOT EXISTS blog_posts_user_idx ON blog_posts (user_id, updated_at DESC)`;
       await q`CREATE TABLE IF NOT EXISTS webhook_events (
         id TEXT PRIMARY KEY,
         received_at TIMESTAMPTZ NOT NULL DEFAULT now()

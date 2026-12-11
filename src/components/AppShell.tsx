@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   BarChart3, CalendarClock, ChevronDown, Clapperboard, CreditCard, Crown, Film, FolderOpen, Home, LayoutGrid, LifeBuoy, Lightbulb,
-  LogOut, Megaphone, Plus, Radar, Radio, Scissors, Send, Settings, Share2, ShieldCheck, SlidersHorizontal, Sparkles, Split, TrendingUp, Wand2, X, Activity,
+  LogOut, Megaphone, PenLine, Plus, Radar, Radio, Scissors, Send, Settings, Share2, ShieldCheck, SlidersHorizontal, Sparkles, Split, TrendingUp, Wand2, X, Activity,
 } from 'lucide-react';
 import { AppUser } from '../types/auth';
 
 export type TabId =
   | 'dashboard'
-  | 'video-studio' | 'series' | 'ad-studio'
+  | 'video-studio' | 'series' | 'ad-studio' | 'blog-writer'
   | 'auto-edit' | 'creator-studio' | 'library'
   | 'ideas' | 'trends-hashtags' | 'ab-testing'
   | 'scheduler' | 'accounts' | 'analytics'
@@ -25,6 +25,7 @@ export const NAV_GROUPS: NavGroup[] = [
     { id: 'video-studio', label: 'AI Video Studio', icon: Clapperboard, blurb: 'Direct a finished video from an idea' },
     { id: 'series', label: 'Series & Films', icon: Film, blurb: 'Multi-part stories that remember' },
     { id: 'ad-studio', label: 'Ad Studio', icon: Megaphone, blurb: 'Product photos into campaign ads' },
+    { id: 'blog-writer', label: 'Blog Writer', icon: PenLine, blurb: 'Full SEO articles for your blog', badge: 'NEW' },
   ] },
   { id: 'edit', label: 'Edit', icon: Scissors, items: [
     { id: 'auto-edit', label: 'Auto-Edit', icon: Wand2, blurb: 'Raw footage in, finished edit out', badge: 'NEW' },

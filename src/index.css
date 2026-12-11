@@ -436,3 +436,21 @@ select.ui-input { appearance: none; background-image: linear-gradient(45deg, tra
 @keyframes lp-float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
 @keyframes lp-cut { 0%, 30% { flex: 1; opacity: 1; } 55%, 100% { flex: 0.0001; opacity: 0; margin: 0 -1.5px; } }
 @media (prefers-reduced-motion: reduce) { .lp-footage, .lp-hook, .lp-progress i, .lp-panel, .lp-track s { animation: none !important; } }
+
+/* Blog Writer article preview */
+.op-article { font: 17px/1.75 Georgia, 'Times New Roman', serif; }
+.op-article h1, .op-article h2, .op-article h3, .op-article h4 { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; color: #111827; line-height: 1.25; }
+.op-article h1 { font-size: 34px; font-weight: 800; margin: 0 0 18px; }
+.op-article h2 { font-size: 25px; font-weight: 750; margin: 34px 0 12px; }
+.op-article h3 { font-size: 19px; font-weight: 700; margin: 24px 0 8px; }
+.op-article p { margin: 0 0 16px; }
+.op-article ul, .op-article ol { margin: 0 0 16px 22px; }
+.op-article ul { list-style: disc; } .op-article ol { list-style: decimal; }
+.op-article li { margin: 4px 0; }
+.op-article img { max-width: 100%; border-radius: 12px; margin: 8px 0 4px; }
+.op-article a { color: #6d28d9; text-decoration: underline; }
+.op-article table { width: 100%; border-collapse: collapse; margin: 0 0 18px; font-size: 15px; }
+.op-article th, .op-article td { border: 1px solid #e5e7eb; padding: 8px 10px; text-align: left; }
+.op-article th { background: #f5f3ff; }
+.op-article blockquote { border-left: 4px solid #8b5cf6; margin: 0 0 16px; padding-left: 16px; color: #4b5563; }
+.op-article code { background: #f3f4f6; padding: 1px 5px; border-radius: 4px; font-size: .9em; }

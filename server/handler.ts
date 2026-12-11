@@ -16,6 +16,7 @@ import { renderComposition } from './lib/compositor.js';
 import { planAutoEdit, partSecondsFor, scalePlan, withSinglePart, sanitizeDirection, sanitizeStoredDirection, sanitizeSettings, sanitizeWords, sanitizeSpans, sanitizeProbe, sanitizePlan, sanitizeColorStats, directorPrompt, fallbackDirection, repurposePrompt, outputSize, AE_MEDIA_UA, type AeMedia, type AePlan } from './lib/auto-edit.js';
 import { probeMedia, analyzeMedia, renderPart, concatParts } from './lib/auto-edit-runner.js';
 import { ideaPrompt, sanitizeIdeas, type IdeaSource } from './lib/idea-lab.js';
+import { sanitizeSettings as blogSettings, outlinePrompt as blogOutlinePrompt, sanitizeOutline as blogSanitizeOutline, sectionPrompt as blogSectionPrompt, finishPrompt as blogFinishPrompt, repurposePrompt as blogRepurposePrompt, sanitizeMarkdown, slugify, type BlogSource } from './lib/blog-writer.js';
 import { createDraft, mergeAnalysis, saveState, getJob, startRender, claimUnit, completePart, failPart, finishJob, failJob, cancelJob, orderedParts, progress, listJobs, stalledJobs, type JobRow } from './lib/auto-edit-jobs.js';
 import { waitUntil } from '@vercel/functions';
 import { fillVisualMedia, searchStock, stockProviders, type StockCache, type Orientation } from './lib/stock.js';
@@ -4410,6 +4411,134 @@ const ideaLab: Handler = async ({ req, res, body }) => {
   json(res, 200, { ideas, grounded: sources.length > 0, sources: sources.length });
 };
 
+
+// ---------------------------------------------------------------- Blog Writer
+// The article is written in steps (outline, each section, then intro/conclusion/FAQ), each well inside
+// the function time limit, and the browser assembles it. Drafts are saved per user.
+const blogSources = (v: unknown): BlogSource[] => (Array.isArray(v) ? v : []).slice(0, 8).map((s: any) => ({
+  title: str(s?.title, 160), url: /^https?:\/\//i.test(String(s?.url || '')) ? str(s.url, 500) : '', domain: str(s?.domain, 80), snippet: str(s?.snippet, 300), publishedAt: s?.publishedAt ? str(s.publishedAt, 40) : undefined,
+})).filter((s) => s.title && s.url);
+const blogOutlineFromClient = (o: any, settings: ReturnType<typeof blogSettings>) => {
+  const outline = blogSanitizeOutline({ ...o, titles: [o?.title, ...(Array.isArray(o?.titles) ? o.titles : [])].filter(Boolean) }, settings);
+  if (!outline.sections.length) throw new HttpError(400, 'Create or keep at least one section in the outline.');
+  return outline;
+};
+const blogAi = async (prompt: string, maxTokens: number) => {
+  try { return await geminiJson(prompt, { timeoutMs: 40_000, deadlineMs: 50_000, maxTokens }); }
+  catch (e: any) {
+    if (e instanceof HttpError && e.status === 429) throw e;
+    throw new HttpError(424, 'The writer is busy right now. Please try again in a moment.', 'BLOG_AI');
+  }
+};
+
+const blogOutline: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  await rateLimit(`blog-outline:${row.id}`, 40, 3600);
+  const settings = blogSettings(body);
+  if (settings.topic.length < 3) throw new HttpError(400, 'Tell us what the article is about.');
+  let sources: BlogSource[] = [];
+  if (body.fresh !== false) {
+    try {
+      const research = await Promise.race([
+        webTrendResearch(settings.keyword || settings.topic, settings.topic),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('BLOG_RESEARCH_TIMEOUT')), 16_000)),
+      ]);
+      sources = blogSources(research.sources.filter((s) => s.sourceType !== 'video'));
+    } catch (e: any) { console.warn('blog research skipped', e?.message); }
+  }
+  const raw = await blogAi(blogOutlinePrompt(settings, sources, new Date().toISOString().slice(0, 10)), 4000);
+  const outline = blogSanitizeOutline(raw, settings);
+  if (!outline.sections.length) throw new HttpError(424, 'No usable outline came back. Try a more specific topic.', 'BLOG_EMPTY');
+  json(res, 200, { outline, sources });
+};
+
+const blogSection: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  await rateLimit(`blog-section:${row.id}`, 240, 3600);
+  const settings = blogSettings(body.settings);
+  const outline = blogOutlineFromClient(body.outline, settings);
+  const index = Math.round(Number(body.index));
+  if (!Number.isInteger(index) || index < 0 || index >= outline.sections.length) throw new HttpError(400, 'Unknown section.');
+  const previous = outline.sections.slice(0, index).map((x) => x.heading);
+  const raw = await blogAi(blogSectionPrompt(settings, outline, index, blogSources(body.sources), previous), 3500);
+  let markdown = sanitizeMarkdown(raw?.markdown, 16000);
+  if (wordsIn(markdown) < 60) throw new HttpError(424, 'That section came back too short. Try again.', 'BLOG_SHORT');
+  const heading = outline.sections[index].heading;
+  if (!/^##\s+/m.test(markdown)) markdown = `## ${heading}\n\n${markdown}`;
+  json(res, 200, { markdown });
+};
+const wordsIn = (t: string) => (t.match(/[\p{L}\p{N}']+/gu) || []).length;
+
+const blogFinish: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  await rateLimit(`blog-finish:${row.id}`, 60, 3600);
+  const settings = blogSettings(body.settings);
+  const outline = blogOutlineFromClient(body.outline, settings);
+  const raw = await blogAi(blogFinishPrompt(settings, outline, str(body.summary, 2500), blogSources(body.sources)), 3500);
+  const faq = (Array.isArray(raw?.faq) ? raw.faq : []).map((f: any) => ({ q: str(f?.q, 200), a: sanitizeMarkdown(f?.a, 1200) })).filter((f: any) => f.q && f.a).slice(0, 8);
+  json(res, 200, {
+    intro: sanitizeMarkdown(raw?.intro, 3000),
+    takeaways: (Array.isArray(raw?.takeaways) ? raw.takeaways : []).map((t: unknown) => str(t, 240)).filter(Boolean).slice(0, 6),
+    conclusion: sanitizeMarkdown(raw?.conclusion, 3000),
+    faq,
+  });
+};
+
+const blogRepurpose: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  await rateLimit(`blog-repurpose:${row.id}`, 40, 3600);
+  const title = str(body.title, 200), summary = str(body.summary, 3000);
+  if (!title || summary.length < 40) throw new HttpError(400, 'Write or open an article first.');
+  const url = /^https?:\/\//i.test(String(body.url || '')) ? str(body.url, 500) : '';
+  const raw = await blogAi(blogRepurposePrompt({ title, keyword: str(body.keyword, 80), summary, url }, str(body.language, 40) || 'English'), 3000);
+  const s = (v: unknown, max: number) => sanitizeMarkdown(v, max);
+  json(res, 200, {
+    twitterThread: (Array.isArray(raw?.twitterThread) ? raw.twitterThread : []).map((t: unknown) => str(t, 290)).filter(Boolean).slice(0, 8),
+    linkedin: s(raw?.linkedin, 2500), instagram: s(raw?.instagram, 2200), facebook: s(raw?.facebook, 1500), newsletter: s(raw?.newsletter, 1500), videoScript: s(raw?.videoScript, 1500),
+  });
+};
+
+const blogPosts: Handler = async ({ req, res }) => {
+  const { row } = await requireAccess(req);
+  const rows = (await sql()`SELECT id, title, slug, keyword, status, meta->>'score' AS score, meta->>'words' AS words, updated_at FROM blog_posts WHERE user_id=${row.id} ORDER BY updated_at DESC LIMIT 100`) as any[];
+  json(res, 200, { posts: rows.map((r) => ({ id: r.id, title: r.title, slug: r.slug, keyword: r.keyword, status: r.status, score: Number(r.score) || 0, words: Number(r.words) || 0, updatedAt: r.updated_at })) });
+};
+const blogPost: Handler = async ({ req, res, query }) => {
+  const { row } = await requireAccess(req);
+  const rows = (await sql()`SELECT * FROM blog_posts WHERE id=${str(query.get('id'), 60)} AND user_id=${row.id} LIMIT 1`) as any[];
+  if (!rows.length) throw new HttpError(404, 'That article was not found.');
+  const r = rows[0];
+  json(res, 200, { post: { id: r.id, title: r.title, slug: r.slug, keyword: r.keyword, status: r.status, markdown: r.markdown, meta: r.meta || {}, updatedAt: r.updated_at } });
+};
+const blogSave: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  await rateLimit(`blog-save:${row.id}`, 300, 3600);
+  const markdown = sanitizeMarkdown(body.markdown, 120000);
+  const title = str(body.title, 200) || (markdown.match(/^#\s+(.*)$/m) || [])[1] || 'Untitled article';
+  const metaIn = body.meta && typeof body.meta === 'object' ? body.meta : {};
+  const meta = JSON.parse(JSON.stringify(metaIn, (_k, v) => (typeof v === 'string' ? v.slice(0, 20000) : v)));
+  if (JSON.stringify(meta).length > 200_000) throw new HttpError(413, 'This article is too large to save.');
+  const status = body.status === 'published' ? 'published' : 'draft';
+  const slug = slugify(str(body.slug, 80) || title);
+  let id = /^[a-z0-9_-]{8,60}$/i.test(String(body.id || '')) ? String(body.id) : '';
+  if (id) {
+    const upd = (await sql()`UPDATE blog_posts SET title=${title}, slug=${slug}, keyword=${str(body.keyword, 80)}, status=${status}, markdown=${markdown}, meta=${JSON.stringify(meta)}::jsonb, updated_at=now() WHERE id=${id} AND user_id=${row.id} RETURNING id`) as any[];
+    if (!upd.length) id = '';
+  }
+  if (!id) {
+    const count = (await sql()`SELECT count(*)::int AS n FROM blog_posts WHERE user_id=${row.id}`) as any[];
+    if (count[0].n >= 500) throw new HttpError(403, 'You have 500 saved articles. Delete some to save new ones.');
+    id = newId('blog');
+    await sql()`INSERT INTO blog_posts (id, user_id, title, slug, keyword, status, markdown, meta) VALUES (${id}, ${row.id}, ${title}, ${slug}, ${str(body.keyword, 80)}, ${status}, ${markdown}, ${JSON.stringify(meta)}::jsonb)`;
+  }
+  json(res, 200, { id, slug });
+};
+const blogDelete: Handler = async ({ req, res, body }) => {
+  const { row } = await requireAccess(req);
+  await sql()`DELETE FROM blog_posts WHERE id=${str(body.id, 60)} AND user_id=${row.id}`;
+  json(res, 200, { ok: true });
+};
+
 // ---------------------------------------------------------------- router
 const routes: Record<string, Handler> = {
   'POST /auth/register': register, 'POST /auth/verify': verifyEmail, 'POST /auth/resend': resend, 'POST /auth/login': login,
@@ -4433,6 +4562,8 @@ const routes: Record<string, Handler> = {
   'GET /system/check': systemCheck,
   'POST /auto-edit/analyze': autoEditAnalyze, 'POST /auto-edit/transcribe': autoEditTranscribe, 'POST /auto-edit/plan': autoEditPlan,
   'POST /ai/idea-lab': ideaLab,
+  'POST /blog/outline': blogOutline, 'POST /blog/section': blogSection, 'POST /blog/finish': blogFinish, 'POST /blog/repurpose': blogRepurpose,
+  'GET /blog/posts': blogPosts, 'GET /blog/post': blogPost, 'PUT /blog/post': blogSave, 'POST /blog/post/delete': blogDelete,
   'POST /auto-edit/render-start': autoEditRenderStart, 'POST /auto-edit/work': autoEditWork, 'GET /auto-edit/job': autoEditJob, 'GET /auto-edit/jobs': autoEditJobs,
   'POST /auto-edit/cancel': autoEditCancel, 'POST /auto-edit/preview': autoEditPreview, 'GET /auto-edit/stock': autoEditStock, 'POST /auto-edit/repurpose': autoEditRepurpose,
   // Public liveness endpoint intentionally reveals no deployment, provider, or secret-configuration details.
