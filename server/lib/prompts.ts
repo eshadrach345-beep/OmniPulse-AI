@@ -67,7 +67,7 @@ ${seconds === 5
 
 Return ONLY strict valid JSON (no markdown, no code fences) in this shape:
 {
-  "title": "<short punchy title for this video>",
+  "title": "<a mature, marketable title in the style of a hit film or short-drama series: 2 to 6 words, evocative and specific to this story (e.g. "The Heiress Returns", "Silent Vows", "Ashes of the Crown", "His Secret Wife"). No emojis, no exclamation marks, no hashtags, no "Part 1" or "Episode", no puns, no childish or cartoonish words>",
   "conceptSummary": "<two sentence summary>",
   "falPrompt": "<one cinematic prompt describing motion, camera, lighting, consistent subjects, shot progression, dialogue and sound for the AI video generator, derived from the idea>",
   "scenes": [
@@ -480,7 +480,7 @@ ${a.format === 'commercial' ? '- Direct it like a polished product commercial: c
 
 Return ONLY valid JSON in exactly this shape:
 {
-  "title": "<catchy title>",
+  "title": "<a mature, marketable title in the style of a hit film or short-drama series: 2 to 6 words, evocative and specific to this story (e.g. "The Heiress Returns", "Silent Vows", "Ashes of the Crown", "His Secret Wife"). No emojis, no exclamation marks, no hashtags, no "Part 1" or "Episode", no puns, no childish or cartoonish words>",
   "logline": "<one sentence summary>",
   "storySoFar": "<2 to 4 sentences summarising the whole story so far, including this part, written so a future writer can continue it>",
   "characters": [ { "id": "c1", "name": "<name>", "role": "<role>", "gender": "male", "description": "<visual description>" } ],
@@ -700,7 +700,7 @@ ${episodeEndingRule(a)}
 
 Return ONLY valid JSON in exactly this shape:
 {
-  "title": "<catchy title>",
+  "title": "<a mature, marketable title in the style of a hit film or short-drama series: 2 to 6 words, evocative and specific to this story (e.g. "The Heiress Returns", "Silent Vows", "Ashes of the Crown", "His Secret Wife"). No emojis, no exclamation marks, no hashtags, no "Part 1" or "Episode", no puns, no childish or cartoonish words>",
   "logline": "<one sentence summary>",
   "storySoFar": "<2 to 4 sentences summarising the whole story so far, including this part, so a future writer can continue it>",
   "location": "<35 to 70 word fixed primary location description for the series>",
@@ -724,7 +724,7 @@ ${episodeEndingRule(a)}
 
 Return ONLY valid JSON in exactly this shape:
 {
-  "title": "<catchy title>",
+  "title": "<a mature, marketable title in the style of a hit film or short-drama series: 2 to 6 words, evocative and specific to this story (e.g. "The Heiress Returns", "Silent Vows", "Ashes of the Crown", "His Secret Wife"). No emojis, no exclamation marks, no hashtags, no "Part 1" or "Episode", no puns, no childish or cartoonish words>",
   "logline": "<one sentence summary>",
   "storySoFar": "<2 to 4 sentences summarising the whole story so far, including this part>",
   "location": "<35 to 70 word fixed primary location description for the series>",
@@ -823,4 +823,24 @@ Return ONLY valid JSON:
   "brandImagePrompts": ["...", "..."],
   "recommendedConcept": 1
 }`;
+}
+
+/** Cleans an AI-written title into a mature, display-ready one: no emojis, hashtags, shouting, "Part 1" or trailing punctuation. */
+export function matureTitle(raw: unknown, fallback = ''): string {
+  let t = String(raw ?? '').normalize('NFKC');
+  t = t.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ')
+    .replace(/#\w+/g, ' ')
+    .replace(/["“”«»*_`]/g, '')
+    .replace(/\s*[([]?\s*(?:part|episode|ep\.?|chapter)\s*\d+\s*[)\]]?\s*$/i, '')
+    .replace(/^\s*(?:part|episode|ep\.?|chapter)\s*\d+\s*[:\-–—]\s*/i, '')
+    .replace(/[!?.]+$/g, '')
+    .replace(/!+/g, '')
+    .replace(/\s+/g, ' ').trim();
+  // ALL-CAPS titles read as shouting: convert to title case, keeping short joining words lower case.
+  if (t.length > 3 && t === t.toUpperCase() && /[A-Z]/.test(t)) {
+    const small = new Set(['a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'in', 'of', 'on', 'or', 'the', 'to', 'with']);
+    t = t.toLowerCase().split(' ').map((w, i) => (i > 0 && small.has(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
+  }
+  if (t.length > 80) t = t.slice(0, 80).replace(/\s+\S*$/, '');
+  return t || fallback;
 }
