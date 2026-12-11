@@ -8764,6 +8764,9 @@ var cronDispatch = async ({ req, res, query }) => {
     return;
   }
   await ensureSchema();
+  await sql()`UPDATE scheduled_posts SET status = CASE WHEN results IS NULL THEN 'pending' ELSE 'failed' END,
+      results = COALESCE(results, '[{"ok":false,"error":"Sending was interrupted; retried once."}]'::jsonb)
+    WHERE status='running' AND due_at < now() - interval '20 minutes'`.catch((e) => console.error("scheduled_posts recovery:", e?.message));
   const due = await sql()`UPDATE scheduled_posts SET status='running' WHERE id IN (
       SELECT id FROM scheduled_posts WHERE status='pending' AND due_at <= now() ORDER BY due_at LIMIT 10) RETURNING *`;
   for (const j of due) {

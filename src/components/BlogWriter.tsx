@@ -3,7 +3,7 @@ import {
   ArrowDown, ArrowUp, BookOpenText, Check, CheckCircle2, Clapperboard, Copy, Download, FileText, Image as ImageIcon, Lightbulb,
   ListChecks, Loader2, PenLine, Plus, RefreshCw, Save, Search, Share2, Sparkles, Trash2, XCircle,
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, ApiError } from '../services/api';
 import {
   LENGTHS, TONES, assembleMarkdown, jsonLd, markdownToHtml, seoChecks, slugify,
   type BlogLength, type BlogOutline, type BlogSource, type BlogTone,
@@ -113,7 +113,13 @@ export const BlogWriter: React.FC<Props> = ({ nicheName, onMakeVideo, seed }) =>
     let last: unknown;
     for (let i = 0; i < tries; i++) {
       if (cancelled.current) throw new Error('Stopped.');
-      try { return await fn(); } catch (e) { last = e; await sleep(1500 * (i + 1)); }
+      try { return await fn(); } catch (e) {
+        last = e;
+        // Only retry what can heal by itself: lost connections, AI hiccups (424) and server errors.
+        const st = e instanceof ApiError ? e.status : 0;
+        if (st && st !== 424 && st < 500) throw e;
+        await sleep(2000 * (i + 1));
+      }
     }
     throw last;
   };
