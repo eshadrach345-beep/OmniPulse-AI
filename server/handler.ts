@@ -8,7 +8,7 @@ import {
 import { sql, ensureSchema } from './lib/db.js';
 import { PLANS, TIERS, Tier, Cycle, planId, tierFromPlanId, priceFor, BILLING_CURRENCY, TRIAL, TOPUPS, trialPrice } from './lib/plans.js';
 import { mail, flw, verifyFlwSignature, lookupEnv, geminiJson, geminiRaw, geminiFormat, webTrendResearch, aiWriterStatus, testAiWriters, falSubmit, falContinueSubmit, falReferenceVideoSubmit, falKlingReferenceSubmit, falVeoSubmit, falGenerateSceneKeyframe, falGenerateCharacterReference, falGenerateLocationPlate, falEditLocationPlate, falStatus, falImageVideoSubmit, falGenerateBrandImages, generateAdBrandImages, deapiSubmit, deapiStatus, deapiAnimate, deapiAudioSync, deapiVideoModels, geminiVisualReview, RateLimited, synthesize } from './lib/services.js';
-import { trendsFormatPrompt, scriptPrompt, adConceptPrompt, abPrompt, competitorPrompt, outrankPrompt, parseStoryBrief, type SeriesContinuity, type StoryBriefInput, storyBeats, STORY_MOODS, CAMERA_PROFILES, GENRES, INTENSITIES, ENDINGS, PRESENTATIONS, CASTS, TROPES, styleBlock, STORY_LIMITS, planScenes, castMinimum, storyboardPrompt, outlinePrompt, chunkPrompt, adaptPrompt, PART_SECONDS, SCENES_PER_WRITER_CALL, MAX_WORDS_PER_CLIP } from './lib/prompts.js';
+import { matureTitle, trendsFormatPrompt, scriptPrompt, adConceptPrompt, abPrompt, competitorPrompt, outrankPrompt, parseStoryBrief, type SeriesContinuity, type StoryBriefInput, storyBeats, STORY_MOODS, CAMERA_PROFILES, GENRES, INTENSITIES, ENDINGS, PRESENTATIONS, CASTS, TROPES, styleBlock, STORY_LIMITS, planScenes, castMinimum, storyboardPrompt, outlinePrompt, chunkPrompt, adaptPrompt, PART_SECONDS, SCENES_PER_WRITER_CALL, MAX_WORDS_PER_CLIP } from './lib/prompts.js';
 import { validateTrendRadarOutput } from './lib/trend-radar-validation.js';
 import { assembleParts, toNativeMultiShotPrompt, toDeapiShotPrompt, addDeapiCastNotes, buildCommercialShotPrompts } from './lib/assemble.js';
 import { refineScene, shownInstruction, proseToUnits, thoughtToVisual, type SpokenLine } from './lib/screenplay.js';
@@ -987,7 +987,7 @@ async function writeStoryboard(row: any, user: { secondsLimit: number }, input: 
   const have = (draft.scenes || []).length;
   const ranges: [number, number][] = [];
   for (let f = have + 1; f <= total && ranges.length < 2; f += CHUNK) ranges.push([f, Math.min(total, f + CHUNK - 1)]);
-  const writerPlan = { title: str(draft.title, 100), logline: str(draft.logline, 300), location: str(draft.location || '', 900), keyProps: Array.isArray(draft.keyProps) ? draft.keyProps : [], characters: draft.characters || [], outline: draft.outline };
+  const writerPlan = { title: matureTitle(str(draft.title, 100)), logline: str(draft.logline, 300), location: str(draft.location || '', 900), keyProps: Array.isArray(draft.keyProps) ? draft.keyProps : [], characters: draft.characters || [], outline: draft.outline };
   const outs = await Promise.all(ranges.map(([f, t]) => geminiRaw(chunkPrompt(base, writerPlan, f, t), { timeoutMs: 40_000, deadlineMs: 50_000, maxTokens: 9_000 })));
   const scenes = [...(draft.scenes || [])];
   outs.forEach((o, i) => {
@@ -1402,7 +1402,7 @@ function finishStory(ctx: StoryCtx, d: any, input: StoryInput) {
   // A small cast makes every script sound the same, so a part with too few voices is written again.
   if (!silentCast && !script && !continuity && scenes.length >= 2 && cast.length < Math.max(2, castMin - 1)) throw new HttpError(424, `The script only had ${cast.length} speaking characters, fewer than the ${castMin} it needs. Retrying with a bigger cast.`, 'AI_PROVIDER_UNAVAILABLE');
   return {
-    success: true, title: str(d.title, 100) || 'Untitled production', logline: str(d.logline, 300), storySoFar: str(d.storySoFar, 900), location: str(d.location || (rawScenes.slice(0, 3).map((scene: any) => str(scene?.visualPrompt || scene?.setting, 260)).join(' ')), 900), format,
+    success: true, title: matureTitle(str(d.title, 100), 'Untitled Production'), logline: str(d.logline, 300), storySoFar: str(d.storySoFar, 900), location: str(d.location || (rawScenes.slice(0, 3).map((scene: any) => str(scene?.visualPrompt || scene?.setting, 260)).join(' ')), 900), format,
     keyProps,
     remainingScript: script ? str(d.remainingScript, 20000) : '',
     brief: {
@@ -2448,7 +2448,7 @@ const episodeCreate: Handler = async ({ req, res, body }) => {
     projectId = newId('prj');
     const parts = Math.max(1, Math.min(10, Math.round(Number(body.series?.parts)) || 1));
     const auto = body.series?.deliver === 'all' && parts > 1;
-    await sql()`INSERT INTO projects (id, user_id, title, genre, target_parts, auto_continue) VALUES (${projectId}, ${row.id}, ${str(body.title, 100)}, ${STORY_MOODS[input.brief.mood].label}, ${parts}, ${auto})`;
+    await sql()`INSERT INTO projects (id, user_id, title, genre, target_parts, auto_continue) VALUES (${projectId}, ${row.id}, ${matureTitle(str(body.title, 100))}, ${STORY_MOODS[input.brief.mood].label}, ${parts}, ${auto})`;
     createdProject = true;
   }
 
@@ -2528,7 +2528,7 @@ async function stageScript(row: any, user: ReturnType<typeof toUser>, ep: any) {
   }
   const next = cfg.reviewFirst && !cfg.approved ? 'REVIEW' : 'RENDERING';
   await sql()`UPDATE episodes SET storyboard_json = ${jsonb(sb)}::jsonb, status = CASE WHEN status = 'PROCESSING' THEN ${next} ELSE status END, render_jobs = NULL, error = NULL, attempts = 0, locked_until = NULL, created_at = now(), updated_at = now() WHERE id = ${ep.id} AND status IN ('PROCESSING', 'PAUSED')`;
-  await sql()`UPDATE projects SET title = CASE WHEN title = '' THEN ${str(sb.title, 100)} ELSE title END, updated_at = now() WHERE id = ${ep.project_id}`;
+  await sql()`UPDATE projects SET title = CASE WHEN title = '' THEN ${matureTitle(str(sb.title, 100))} ELSE title END, updated_at = now() WHERE id = ${ep.project_id}`;
 }
 
 /** Chooses where the seconds for one clip come from (plan first, then bought extras) or throws a LIMIT error when there are none. */
@@ -3446,7 +3446,7 @@ const episodeEdit: Handler = async ({ req, res, body }) => {
     const parts = assembleParts({ presentation: sb.brief?.presentation || 'movie', brief: { genre: sb.brief?.genre || 'auto', intensity: sb.brief?.intensity || 'balanced' }, mood: { render: mood.render }, look: cfg.look || 'cinematic', aspect: cfg.aspect || '9:16', cameraMotion: camera, halves, lines, visualBase: visual, second, soundText: sound, characters: sb.characters || [], continuesPrevious: sc.continuesPrevious === true, referencePrevious: sc.referencePrevious === true && i > 0, sceneNumber: i + 1 });
     return { ...sc, visualPrompt: str(visual, 1450), secondHalfAction: second, cameraMotion: camera, sound, voiceoverText: lines.map((l) => l.text).join(' '), lines: lines.map((l) => ({ speaker: l.speaker, text: l.text, emotion: l.emotion || '', doing: l.doing || '', half: l.half })), parts };
   });
-  const updated = { ...sb, title: str(body.title, 100) || sb.title, scenes };
+  const updated = { ...sb, title: matureTitle(str(body.title, 100)) || sb.title, scenes };
   const start = body.start === true && ep.status === 'REVIEW';
   if (start && (await secondsAvailable(row, user)) < PART_SECONDS) throw new HttpError(403, 'You have no video seconds left. Buy extra seconds or upgrade your plan first.', 'LIMIT');
   await sql()`UPDATE episodes SET storyboard_json = ${jsonb(updated)}::jsonb, render_jobs = NULL, brief = brief || ${jsonb(start ? { approved: true } : {})}::jsonb,

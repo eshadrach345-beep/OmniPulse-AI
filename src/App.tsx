@@ -19,6 +19,7 @@ import { AccountsBar } from './components/AccountsBar';
 import { AutoEditStudio } from './components/AutoEditStudio';
 import { IdeaLab } from './components/IdeaLab';
 import { BlogWriter } from './components/BlogWriter';
+import { DramaStudio } from './components/DramaStudio';
 import { TimelineLauncher, LibraryAsset } from './components/TimelineLauncher';
 import { AdMakerStudio } from './components/AdMakerStudio';
 import { DashboardOverview } from './components/DashboardOverview';
@@ -72,7 +73,10 @@ function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange
   const [createRequest, setCreateRequest] = useState<{ open: boolean; prompt: string }>({ open: false, prompt: '' });
   const [adMakerRequest, setAdMakerRequest] = useState(false);
   const requestCreateAd = () => { setActiveTab('ad-studio'); };
-  const requestCreateVideo = (prompt = '') => { setActiveTab('video-studio'); setCreateRequest({ open: true, prompt }); };
+  // Ideas sent to the Drama Studio, and whether the previous studio (older videos, ad tools) is shown instead.
+  const [dramaSeed, setDramaSeed] = useState<{ prompt: string; at: number } | null>(null);
+  const [classicStudio, setClassicStudio] = useState(false);
+  const requestCreateVideo = (prompt = '') => { setActiveTab('video-studio'); setClassicStudio(false); setDramaSeed(prompt ? { prompt, at: Date.now() } : null); };
 
   // Every navigation lands exactly on the section that was clicked (below the sticky nav), never part-way down the page.
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -623,7 +627,19 @@ function Workspace({ user: currentUser, initialDashboard, onLogout, onUserChange
           />
         )}
 
-        {activeTab === 'video-studio' && (
+        {activeTab === 'video-studio' && !classicStudio && (
+          <DramaStudio
+            nicheName={activeNiche?.name || 'general audience'}
+            secondsLeft={usage ? Math.max(0, usage.secondsLimit - usage.secondsUsed) + (usage.topupSeconds || 0) : null}
+            onUsageChanged={refreshUsage}
+            seed={dramaSeed}
+            onOpenClassic={() => setClassicStudio(true)}
+          />
+        )}
+        {activeTab === 'video-studio' && classicStudio && (
+          <button type="button" onClick={() => setClassicStudio(false)} className="ui-btn ui-btn-ghost ui-btn-sm">← Back to Drama Studio</button>
+        )}
+        {activeTab === 'video-studio' && classicStudio && (
           <VideoStudio
             videos={videos}
             niches={niches}

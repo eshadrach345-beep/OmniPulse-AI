@@ -12,7 +12,7 @@
     "build:api:ts": "node scripts/build-api.mjs",
     "typecheck": "tsc --noEmit --pretty false",
     "test:video": "node scripts/test-commercial-brand.mjs && node scripts/test-assemble.mjs && node scripts/test-merge-smoke.mjs && node scripts/test-deapi-tuning.mjs && node scripts/test-deapi-duration.mjs && node scripts/test-deapi-audio-sync.mjs && node scripts/test-trend-freshness.mjs && node scripts/test-trend-search-plan.mjs && node scripts/test-trend-radar-validation.mjs && node scripts/test-render-smoke.mjs && node scripts/test-video-provider-policy.mjs && node scripts/test-veo.mjs && node scripts/test-video-qa.mjs && node scripts/test-video-quality-gate.mjs && node scripts/test-fal-video-profile.mjs && node scripts/test-scene-keyframe.mjs && node scripts/test-editor-workspace.mjs && node scripts/test-auto-edit.mjs && node scripts/test-stock.mjs && npm run test:screenplay",
-    "test:screenplay": "node scripts/test-screenplay.mjs && node scripts/test-blog-writer.mjs"
+    "test:screenplay": "node scripts/test-screenplay.mjs && node scripts/test-blog-writer.mjs && node scripts/test-drama-titles.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "5.3.0",

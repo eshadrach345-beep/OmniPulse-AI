@@ -22,7 +22,7 @@ export const NAV_GROUPS: NavGroup[] = [
     { id: 'dashboard', label: 'Command Center', icon: LayoutGrid, blurb: 'Your studio at a glance' },
   ] },
   { id: 'create', label: 'Create', icon: Sparkles, items: [
-    { id: 'video-studio', label: 'AI Video Studio', icon: Clapperboard, blurb: 'Direct a finished video from an idea' },
+    { id: 'video-studio', label: 'Drama Studio', icon: Clapperboard, blurb: 'AI drama series and short films', badge: 'NEW' },
     { id: 'series', label: 'Series & Films', icon: Film, blurb: 'Multi-part stories that remember' },
     { id: 'ad-studio', label: 'Ad Studio', icon: Megaphone, blurb: 'Product photos into campaign ads' },
     { id: 'blog-writer', label: 'Blog Writer', icon: PenLine, blurb: 'Full SEO articles for your blog', badge: 'NEW' },

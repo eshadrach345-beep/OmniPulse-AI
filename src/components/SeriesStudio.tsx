@@ -25,6 +25,10 @@ interface Props {
   onFocusHandled?: () => void;
   /** Used inside the "Direct Video" window: one video, no series list. */
   single?: boolean;
+  /** Drama Studio: open straight on this episode's progress, and hand "back" and "next episode" to the parent. */
+  openEpisodeId?: string | null;
+  onBack?: () => void;
+  onContinue?: (projectId: string) => void;
 }
 
 const FORMATS: { id: StoryFormat; title: string; look: string }[] = [
@@ -173,8 +177,8 @@ const ClipSequence: React.FC<{ clips: string[]; captions?: CaptionCue[][]; audio
   );
 };
 
-export const SeriesStudio: React.FC<Props> = ({ nicheName, secondsLeft, onUsageChanged, focusProjectId, onFocusHandled, single }) => {
-  const [view, setView] = useState<View>(single ? 'compose' : 'list');
+export const SeriesStudio: React.FC<Props> = ({ nicheName, secondsLeft, onUsageChanged, focusProjectId, onFocusHandled, single, openEpisodeId, onBack, onContinue }) => {
+  const [view, setView] = useState<View>(openEpisodeId ? 'progress' : single ? 'compose' : 'list');
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -278,7 +282,7 @@ export const SeriesStudio: React.FC<Props> = ({ nicheName, secondsLeft, onUsageC
   const [lockDescriptor, setLockDescriptor] = useState('');
 
   // ---- the part being made
-  const [episodeId, setEpisodeId] = useState<string | null>(null);
+  const [episodeId, setEpisodeId] = useState<string | null>(openEpisodeId || null);
   const [episode, setEpisode] = useState<Episode | null>(null);
   const [editorOrder, setEditorOrder] = useState<string[]>([]);
   const [audioEnabled, setAudioEnabled] = useState(true);
@@ -382,12 +386,13 @@ export const SeriesStudio: React.FC<Props> = ({ nicheName, secondsLeft, onUsageC
   }, [focusProjectId, projects]);
 
   const resetForm = () => { setTitle(''); setIdea(''); setScript(''); setError(null); setLockEnabled(false); };
-  const backToList = () => { setView(single ? 'compose' : 'list'); setDetail(null); setEpisodeId(null); setEpisode(null); setError(null); setDl({ busy: false, msg: '' }); if (single) resetForm(); else void loadList(); };
+  const backToList = () => { if (onBack) { onBack(); return; } setView(single ? 'compose' : 'list'); setDetail(null); setEpisodeId(null); setEpisode(null); setError(null); setDl({ busy: false, msg: '' }); if (single) resetForm(); else void loadList(); };
 
   const startNewSeries = () => { setDetail(null); resetForm(); setKind('series'); setView('compose'); };
 
   /** "Generate Next Part / Continue Script": loads the project and shows where the story stopped. */
   const continueSeries = async (p: ProjectSummary) => {
+    if (onContinue) { onContinue(p.id); return; }
     setError(null); setBusy(true);
     try {
       const d = await Series.get(p.id);
@@ -532,11 +537,11 @@ export const SeriesStudio: React.FC<Props> = ({ nicheName, secondsLeft, onUsageC
     const nextPartPending = !!episode && episode.status === 'COMPLETED' && episode.autoContinue && episode.partNumber < episode.targetParts;
     return (
       <div className="space-y-4">
-        {!single && <button type="button" onClick={backToList} className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-white"><ArrowLeft className="w-3.5 h-3.5" />All series</button>}
+        {!single && <button type="button" onClick={backToList} className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-white"><ArrowLeft className="w-3.5 h-3.5" />{onBack ? 'Back to studio' : 'All series'}</button>}
         <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-[11px] text-indigo-300 font-semibold">{episode ? (episode.targetParts > 1 ? `Part ${episode.partNumber} of ${episode.targetParts}` : `Part ${episode.partNumber}`) : 'Your next part'}</p>
+              <p className="text-[11px] text-indigo-300 font-semibold">{episode ? (onBack ? (episode.targetParts > 1 ? `Episode ${episode.partNumber} of ${episode.targetParts}` : `Episode ${episode.partNumber}`) : episode.targetParts > 1 ? `Part ${episode.partNumber} of ${episode.targetParts}` : `Part ${episode.partNumber}`) : 'Your next part'}</p>
               <h3 className="text-base font-bold text-white truncate">{episode?.title || 'Working on it'}</h3>
             </div>
             <span className={`shrink-0 px-2.5 py-1 rounded-full text-[10px] font-bold border ${episode?.status === 'COMPLETED' ? 'bg-emerald-950 border-emerald-700 text-emerald-300' : episode?.status === 'FAILED' ? 'bg-red-950 border-red-800 text-red-300' : 'bg-indigo-950 border-indigo-700 text-indigo-200'}`}>{stage}</span>
@@ -670,7 +675,7 @@ export const SeriesStudio: React.FC<Props> = ({ nicheName, secondsLeft, onUsageC
                 {single
                   ? <><button type="button" onClick={backToList} className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" />Make another video</button>
                   <button type="button" onClick={() => { backToList(); const pool = startersFor(); setIdea(pool[Math.floor(Math.random() * pool.length)]); }} className="px-3 py-2 rounded-lg bg-linear-to-r from-indigo-600 to-fuchsia-600 hover:opacity-90 text-xs font-semibold text-white flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5" />Remix: new idea, same style</button></>
-                  : !nextPartPending && <button type="button" onClick={async () => { const p = projects?.find((x) => x.id === episode.projectId); if (p) await continueSeries(p); else backToList(); }} className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" />Generate Next Part / Continue Script</button>}
+                  : !nextPartPending && <button type="button" onClick={async () => { if (onContinue) { onContinue(episode.projectId); return; } const p = projects?.find((x) => x.id === episode.projectId); if (p) await continueSeries(p); else backToList(); }} className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" />{onContinue ? 'Next episode' : 'Generate Next Part / Continue Script'}</button>}
               </div>
               {dl.msg && <p role={dl.busy ? 'status' : 'alert'} className={`text-[11px] ${dl.busy ? 'text-slate-400' : 'text-red-300'}`}>{dl.msg}</p>}
               {nextPartPending && (nextId

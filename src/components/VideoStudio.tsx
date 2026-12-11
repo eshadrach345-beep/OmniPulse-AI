@@ -580,7 +580,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
           <div className="flex flex-wrap items-center gap-2 mb-1">
             <Video className="w-5 h-5 text-indigo-400" />
             <h1 className="text-lg font-bold text-white tracking-tight">
-              Video Production Studio
+              Classic Studio
             </h1>
             <span className="text-xs text-slate-500">·</span>
             <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800 text-emerald-300 text-[11px] font-semibold border border-emerald-500/30">
@@ -604,7 +604,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
             title="Configure voice, speed momentum, and quality"
           >
             <Settings2 className="w-3.5 h-3.5 text-indigo-400" />
-            <span>Voice & Audio Studio</span>
+            <span>Voice settings</span>
           </button>
 
           <button
@@ -612,14 +612,14 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
             className="flex items-center gap-2 px-3 py-2 bg-fuchsia-950 hover:bg-fuchsia-900 text-fuchsia-100 border border-fuchsia-700/70 rounded-lg text-xs font-semibold transition-all"
           >
             <ImagePlus className="w-4 h-4" />
-            <span>Create Ad Video</span>
+            <span>Ad video</span>
           </button>
           <button
             onClick={() => setIsCreating(true)}
             className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold shadow-md shadow-indigo-600/30 transition-all"
           >
             <Wand2 className="w-4 h-4" />
-            <span>Direct New Video</span>
+            <span>New video</span>
           </button>
         </div>
       </div>
