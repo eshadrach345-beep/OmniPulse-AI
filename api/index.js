@@ -477,7 +477,17 @@ var DEAPI_VIDEO_NEGATIVE_PROMPT = [
   "watermark",
   "screen-within-screen",
   "phone status bar",
-  "collage"
+  "collage",
+  "blurry face",
+  "out of focus eyes",
+  "asymmetrical eyes",
+  "cross-eyed",
+  "distorted mouth",
+  "waxy skin",
+  "plastic skin",
+  "frozen expression",
+  "sudden outfit change",
+  "low resolution"
 ].join(", ");
 var finiteNumber = (value) => {
   const n = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
@@ -2643,6 +2653,8 @@ var SHORT_DRAMA_DIRECTION = `SHORT DRAMA SERIES DIRECTION (binge-style vertical 
 - Strong, simple characters with clear motives (the wronged heroine, the cold powerful man, the scheming rival, the secret parent). A reversal in every scene: someone learns something, someone is humiliated, someone turns out to be more powerful than expected.
 - Dialogue is emotionally specific and playable, but it must sound like something a person would actually say under this pressure, not a string of quotable one-liners. Do not force every line into 3 to 12 words: allow a complete thought when the moment needs it, within the clip's total speech budget. Avoid repetitive question-answer exchanges, generic greetings, stock corporate small talk, tidy speeches and lines that explain the plot to the audience. Let characters interrupt, correct themselves, evade, contradict themselves, use contractions and reveal subtext. Do not make every scene a verbal confrontation; some scenes should be carried by a look, an object, an unfinished action or silence. Speak TO each other, never to the camera. Show the feeling with face and body before the words.
 - Give characters purposeful business while they speak, but do not force theatrical gestures into every line. Actions should belong to this story: hiding evidence, missing a train, fixing a torn sleeve, deleting a message, protecting a secret, or choosing not to answer.
+- Episode rhythm (about one minute): the first 3 seconds are the shock; then escalation; a reversal or reveal about two thirds in; the final scene lands on one striking image (a face realising the truth, a door opening on someone unexpected, a ring, a document, a slap stopped mid-air) and cuts on it.
+- Keep the cast small (two or three principal characters per episode) and the locations few and glamorous or emotionally specific (a penthouse, a hospital corridor, a wedding hall, a rain-soaked street), so faces and sets stay consistent.
 - End the part on a cliffhanger that makes the viewer need the next part.
 - These rules override the scene rules about action and short lines where they conflict. Safe: no gore, no sexual content, no real weapons fired at people.`;
 var SCREENPLAY_CRAFT = `SCREENPLAY CRAFT (this decides what is SAID and what is SHOWN; follow it exactly):
@@ -3145,7 +3157,8 @@ function assembleParts(o) {
   const reframeFor = (half) => reframes[(Math.max(1, sceneNumber) + half) % reframes.length];
   const hasOnScreenDialogue = lines.some((line) => line.speaker.toLowerCase() !== "narrator");
   const frame = aspect === "9:16" ? "Compose for a vertical 9:16 frame, keeping faces, hands and story-critical props inside the central safe area." : aspect === "1:1" ? "Compose for a square frame." : "Compose for a wide 16:9 frame.";
-  const visualStyle = "The camera " + cameraMotion.replace(/,\s*no cuts?\.?$/i, "") + ". Lighting: " + mood.render + ". Finish: " + (GENRES[brief.genre]?.render || "natural cinematic detail") + ", " + look + ". " + frame;
+  const dramaFinish = presentation === "shortdrama" ? " Premium short-drama cinematography: soft flattering key light on faces with a gentle rim light, eyes in crisp focus, natural skin texture and true skin tones, glossy well-dressed sets, clean commercial colour grade, shallow depth of field with smooth bokeh." : "";
+  const visualStyle = "The camera " + cameraMotion.replace(/,\s*no cuts?\.?$/i, "") + ". Lighting: " + mood.render + ". Finish: " + (GENRES[brief.genre]?.render || "natural cinematic detail") + ", " + look + "." + dramaFinish + " " + frame;
   const shotDirection = hasOnScreenDialogue ? "Hold one uninterrupted " + coverage.primary + " for the entire speaking performance. Keep the current speaker\u2019s face and mouth readable while the listener stays in frame and reacts through eye movement, breathing and posture. Let gestures and blocking create visual variation within the take." : "Begin with " + coverage.first + ". A clear hard cut transitions to " + coverage.second + "; the second composition reveals the consequence of the first action. Carry the same characters, props, light direction and screen geography across the edit.";
   const soundscape = soundText ? "The close soundscape is " + soundText.replace(/[.\s]+$/, "") + "." : "The close soundscape follows the visible action with natural room or outdoor ambience and clear action foley.";
   const audioFor = (spokenLines) => {
@@ -3178,7 +3191,8 @@ function assembleParts(o) {
     const prompt = [safeLead, safeVisual, safeFixed, tail].filter(Boolean).join(" ");
     let multiPrompt;
     if (presentation === "shortdrama" && !hasOnScreenDialogue && !imageContinuation) {
-      const globalContinuity = "Vertical 9:16 premium live-action short drama. Preserve the same actors, faces, wardrobe, props, set geometry, light direction and screen direction across both shots.";
+      const medium = /anim|anime|cartoon|3d/i.test(look) ? look.replace(/[.\s]+$/, "") : "premium live-action";
+      const globalContinuity = (aspect === "9:16" ? "Vertical 9:16 " : aspect === "1:1" ? "Square " : "Widescreen ") + medium + " short drama. Preserve the same actors, faces, wardrobe, props, set geometry, light direction and screen direction across both shots.";
       const shotOne = globalContinuity + " " + visual + " " + visualStyle + " First shot: " + coverage.first + ". " + soundscape;
       const shotTwo = globalContinuity + " Continue from the exact action and body positions in Shot 1. Second shot: " + coverage.second + ". Preserve the prop positions and show the physical consequence. " + soundscape;
       multiPrompt = [{ prompt: shotOne, duration: 5 }, { prompt: shotTwo, duration: 5 }];

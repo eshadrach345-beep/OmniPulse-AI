@@ -219,7 +219,11 @@ export function assembleParts(o: AssembleInput) {
   const frame = aspect === '9:16'
     ? 'Compose for a vertical 9:16 frame, keeping faces, hands and story-critical props inside the central safe area.'
     : aspect === '1:1' ? 'Compose for a square frame.' : 'Compose for a wide 16:9 frame.';
-  const visualStyle = 'The camera ' + cameraMotion.replace(/,\s*no cuts?\.?$/i, '') + '. Lighting: ' + mood.render + '. Finish: ' + (GENRES[brief.genre]?.render || 'natural cinematic detail') + ', ' + look + '. ' + frame;
+  // Hit short-drama apps share one polished look: flattering faces, glossy sets, a clean commercial grade.
+  const dramaFinish = presentation === 'shortdrama'
+    ? ' Premium short-drama cinematography: soft flattering key light on faces with a gentle rim light, eyes in crisp focus, natural skin texture and true skin tones, glossy well-dressed sets, clean commercial colour grade, shallow depth of field with smooth bokeh.'
+    : '';
+  const visualStyle = 'The camera ' + cameraMotion.replace(/,\s*no cuts?\.?$/i, '') + '. Lighting: ' + mood.render + '. Finish: ' + (GENRES[brief.genre]?.render || 'natural cinematic detail') + ', ' + look + '.' + dramaFinish + ' ' + frame;
 
   const shotDirection = hasOnScreenDialogue
     ? 'Hold one uninterrupted ' + coverage.primary + ' for the entire speaking performance. Keep the current speaker’s face and mouth readable while the listener stays in frame and reacts through eye movement, breathing and posture. Let gestures and blocking create visual variation within the take.'
@@ -283,7 +287,8 @@ export function assembleParts(o: AssembleInput) {
     // Use explicit multi-shot coverage only for silent short-drama clips. Dialogue stays in one take
     // so the active speaker remains visible for the whole synchronized performance.
     if (presentation === 'shortdrama' && !hasOnScreenDialogue && !imageContinuation) {
-      const globalContinuity = 'Vertical 9:16 premium live-action short drama. Preserve the same actors, faces, wardrobe, props, set geometry, light direction and screen direction across both shots.';
+      const medium = /anim|anime|cartoon|3d/i.test(look) ? look.replace(/[.\s]+$/, '') : 'premium live-action';
+      const globalContinuity = (aspect === '9:16' ? 'Vertical 9:16 ' : aspect === '1:1' ? 'Square ' : 'Widescreen ') + medium + ' short drama. Preserve the same actors, faces, wardrobe, props, set geometry, light direction and screen direction across both shots.';
       const shotOne = globalContinuity + ' ' + visual + ' ' + visualStyle + ' First shot: ' + coverage.first + '. ' + soundscape;
       const shotTwo = globalContinuity + ' Continue from the exact action and body positions in Shot 1. Second shot: ' + coverage.second + '. Preserve the prop positions and show the physical consequence. ' + soundscape;
       multiPrompt = [{ prompt: shotOne, duration: 5 }, { prompt: shotTwo, duration: 5 }];

@@ -10,6 +10,8 @@ export const DEAPI_VIDEO_NEGATIVE_PROMPT = [
   'morphing', 'warping', 'melting', 'smearing', 'flicker', 'jitter',
   'unstable anatomy', 'floating objects', 'unreadable text', 'watermark',
   'screen-within-screen', 'phone status bar', 'collage',
+  'blurry face', 'out of focus eyes', 'asymmetrical eyes', 'cross-eyed', 'distorted mouth',
+  'waxy skin', 'plastic skin', 'frozen expression', 'sudden outfit change', 'low resolution',
 ].join(', ');
 
 const finiteNumber = (value: unknown): number | null => {
